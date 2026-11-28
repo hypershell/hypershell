@@ -111,6 +111,20 @@ finds it from the task row alone, wherever the task ran.
   the 2.10.0 output series then srun, with GOAL sign-off delegated (maintainer, 2026-11-27). R8 and
   R9 were added at acceptance to state the seed's constraints (no schema or wire change) and the
   docs requirement as gradeable lines.
+- **Q:** Does R5 require `hs wait` to print captured output? — **A:** No. `hs wait` shows a task
+  through `hs info`, so it reads output through `core.io` that way; printing output from `hs wait`
+  is a new option and belongs to `run-srun-semantics` (foreman, 2026-11-27, at plan).
+- **Q:** What does "bounded" mean in R3? — **A:** Two levels of 256 shards on the task id's trailing
+  hex: every directory above the leaves holds at most 256 entries, and a leaf's count is
+  statistical, under about 1,000 up to about 20M tasks. A hard per-leaf bound would need state
+  shared across clients (foreman, 2026-11-27, at plan).
+- **Q:** R6 says "age or count"; is count alone enough? — **A:** Yes: a count policy meets R6. An
+  in-memory age limit rarely fires before a short-lived client exits (foreman, 2026-11-27, at plan).
+- **Q:** Under `s3://`, is the spool kept by default? — **A:** Yes, per R6's default; a keep of 0
+  restores turso P5's delete-after-upload (foreman, 2026-11-27, at plan).
+- **Q:** Where does the push run? — **A:** In the executor, as a `PUT_OUTPUT` state after the task's
+  resources are released (turso P5's placement), not a separate pusher thread; revisit if uploads
+  measurably cost throughput (foreman, 2026-11-27, at plan, PLAN D1).
 
 ## Related materials
 
