@@ -1,0 +1,89 @@
+# REVIEW — Captured output for millions of tasks: one I/O layer, destinations by URL
+
+> Adversarial QA by `hs-review`, run in an isolated/clean context. The correctness pass grades the
+> branch diff against [`GOAL.md`](GOAL.md) + the AGENTS.md invariants **only** — it does not see
+> `PLAN.md`/`TECH.md` (avoids grading-its-own-homework / plan-sycophancy). Every finding cites an
+> **executed** command, not an assertion.
+
+- **Reviewed commit:** 7773d6d4  ·  **Base:** develop  ·  **Date:** 2026-11-28
+- **Verdict:** changes-requested
+- **Cycle:** 1 of ≤3 — mirrors `review.cycle` in `TECH.md`
+
+Contract drift check: `GOAL.md` moved once after shaping, in bb48aaf7 (the foreman's
+plan-time clarifications of 2026-11-27, under the maintainer's delegated GOAL sign-off). No R-ID
+text changed; the review grades the GOAL as of that commit.
+
+## Verification run
+
+- Full suite, serial, py3.14, `s3` + `postgres` extras, no `HS_TEST_POSTGRES` → 6022 passed,
+  448 skipped, 0 failed (47m58s). The diff does not touch `data/`.
+- The branch's own and touched test files → 368 passed, 1 skipped.
+- `sphinx-build -q -E -W docs …` → exit 0.
+- CLI drives in throwaway sites (`temp_site.sh`): sharded capture, flat 2.9 rows written by
+  develop's code and read by the branch, binary bytes through `hs info --stdout/--stderr/--perf`,
+  exit 3 for a bad destination from `hs client`, `hs cluster` and `hs relay`, `_env`/`_eval`
+  forms of `task.output` (F1), and `$TASK_OUTPATH` without `--capture` against develop (F2).
+- `--collect-only -m "not unit and not integration"` → 0 collected (every new test is marked).
+- Start-up import check with boto3 shadowed → boto3/botocore not imported.
+
+## Requirement → evidence matrix
+
+| R-ID | Implemented by | Verified how | Status |
+|------|----------------|--------------|--------|
+| R1 | `core/io` (`Destination`, registry); `TaskExecutor` uses only `core.io` | grep of `src/`; `test_io.py` | ✅ |
+| R2 | `task.output`; `HYPERSHELL_TASK_OUTPUT` handover; relay `capture`/`output` | `client_launch` argv/env probes; default sharded capture probe; exit-3 probes | ⚠️ F1 |
+| R3 | two-level shards on the id's trailing hex; flat fallback | probe `lib/task/ee/6a/`; develop-written flat rows read back byte-exact | ✅ |
+| R4 | `core/io/s3.py`; `PUT_OUTPUT` failure path | `test_cluster_capture_to_missing_bucket`, `test_upload_failure_keeps_spool` | ✅ |
+| R5 | `hs info`/`hs run` stream the row's locator | binary probe; `test_cluster_capture_to_s3`, `test_run_prints_captured_bytes`, `test_relay_site_output_read_upstream` | ✅ |
+| R6 | `SpoolKeeper`, `task.spool_keep` | `test_spool_keep.py`, `test_cluster_s3_failure_keeps_spool`; key probes | ✅ (F5) |
+| R7 | relay passes destination to site clients | `test_relay_site_output_read_upstream` (moto), `test_relay_launch.py` | ✅ |
+| R8 | locators in existing columns | empty diff over `data/`, `core/queue.py`, `core/codec.py`, `server.py`, `core/heartbeat.py` | ✅ |
+| R9 | `config.rst` Captured Output and pages listed below, 2.10.0 markers | `-W` build | ✅ (F3) |
+
+Unmapped changes: none of substance (CI `[s3]` install, moto/flask test deps, `AGENTS.md` module
+map, `TASK_CSVPATH` documented).
+
+## Findings
+
+### [MEDIUM/CONFIRMED] F1 — `task.output_env` / `task.output_eval` are silently ignored
+- **Where:** `src/hypershell/core/io/__init__.py:175` (`configured_destination`)
+- **Failure scenario:** `base.task.get('output', …)` bypasses cmdkit's `_env`/`_eval` resolution,
+  which `docs/security.rst` documents for any setting. A deployment that sets
+  `output_env = "MYDEST"` gets no error, and output stays in the spool; a relay so configured never
+  captures.
+- **Evidence:** probe printed `attr output: 's3://bkt/run/'`, `configured_destination: None`;
+  `hs cluster --capture` with `output_env` left `dest/` empty, while `HYPERSHELL_TASK_OUTPUT` put 2
+  files there.
+- **Touches:** R2.
+
+### [MEDIUM/CONFIRMED] F2 — `$TASK_OUTPATH` without `--capture` now names a missing directory (regression)
+- **Where:** `src/hypershell/client.py:584-587` (`task_env`), `core/io` `spool_path`
+- **Failure scenario:** the shard directories are created only by `open_spool` when capturing. A
+  task that writes `$TASK_OUTPATH` itself without `--capture` fails with exit status 1; on develop
+  it succeeds.
+- **Evidence:** branch: `/bin/sh: …/task/35/a6/<id>.out: No such file or directory`,
+  `exit_status 1`; develop (`git archive develop src`): exit_status 0, file written.
+- **Touches:** behaviour preservation (R2's "default to today's behaviour").
+
+### [LOW/CONFIRMED] F3 — reference entry says S3 keys are sharded
+- **Where:** `docs/_include/config_param_ref.rst`, `.output` entry
+- **Evidence:** `test_cluster_capture_to_s3` asserts `s3://hs-test/0/<id>.out`; `config.rst` says
+  `<prefix>/<id>.out`.
+- **Touches:** R9 (wording).
+
+### [LOW/CONFIRMED] F4 — shutdown order in the ground-truth docs is stale
+- **Where:** `AGENTS.md:345`, `.agents/factory/invariants.md:203`
+- **Evidence:** both say scheduler → executors → collector → heartbeat; the client now stops
+  scheduler → executors → collector → keeper → heartbeat (placement correct).
+
+### [LOW/PLAUSIBLE] F5 — least-privilege S3 policy defeats `spool_keep = 0`
+- **Where:** `SpoolKeeper.remove` via `S3Destination.exists` (`head_object`); `docs/security.rst`
+- **Failure scenario:** the docs advise write-only access for clients; HeadObject needs
+  `s3:GetObject`, so the keeper keeps every file (fails safe for R6) and warns per file.
+- **Evidence:** moto with `head_object` forced to 403 → spool kept, removed 0. The IAM premise is
+  not reproducible under moto.
+
+## Human-gate triggers
+
+- **Triggered:** F2 is CONFIRMED in `client.py` (high-blast-radius core). Maintainer sign-off is
+  required before remediation proceeds to `hs-publish`.
