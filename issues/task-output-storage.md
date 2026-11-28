@@ -1,5 +1,5 @@
 ---
-status: shaped
+status: adopted:task-output-storage
 shaped-as: task-output-storage
 kind: feature
 appetite: big
