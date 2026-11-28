@@ -385,6 +385,34 @@ def test_cluster_capture_to_missing_bucket(temp_site: Path, moto_server: object)
         assert raw(['hs', 'info', row['id'], '--stdout']) == (exit_status.success, b'\xff\x00out-%d\n' % n, b'')
 
 
+def spool_files(site: Path) -> List[Path]:
+    """Every captured file left under the site (the spool and any flat copy)."""
+    return [path for path in Path(site).rglob('*') if path.is_file() and path.suffix in ('.out', '.err', '.csv')]
+
+
+@mark.integration
+def test_cluster_s3_spool_keep_zero(temp_site: Path, moto_server: object) -> None:
+    """With `task.spool_keep = 0` under s3://, each task's spool files are removed once its results are
+    handed over, and `hs info` reads the objects."""
+    rc, _, stderr = raw(['hs', 'cluster', str(create_taskfile(temp_site, list(TASKS))), '-N2', '--capture',
+                         '--monitor'], HYPERSHELL_TASK_OUTPUT='s3://hs-test/{group}/', HYPERSHELL_TASK_SPOOL_KEEP='0')
+    assert rc == exit_status.success, stderr
+    assert spool_files(temp_site) == []
+    for row in list_rows():
+        n = TASKS[row['args']]
+        assert row['outpath'] == f's3://hs-test/0/{row["id"]}.out'
+        assert raw(['hs', 'info', row['id'], '--stdout']) == (exit_status.success, b'\xff\x00out-%d\n' % n, b'')
+
+
+@mark.integration
+def test_cluster_s3_failure_keeps_spool(temp_site: Path, moto_server: object) -> None:
+    """With `task.spool_keep = 0` and the bucket missing, nothing was stored, so every spool file stays."""
+    rc, _, stderr = raw(['hs', 'cluster', str(create_taskfile(temp_site, list(TASKS))), '-N2', '--capture'],
+                        HYPERSHELL_TASK_OUTPUT='s3://hs-missing/', HYPERSHELL_TASK_SPOOL_KEEP='0')
+    assert rc == exit_status.success, stderr
+    assert len(spool_files(temp_site)) == 2 * len(TASKS)
+
+
 @mark.integration
 def test_info_missing_object(temp_site: Path, moto_server: object) -> None:
     """An object removed from the bucket is a one-line error from `hs info` and `hs run`'s reader, not a traceback."""

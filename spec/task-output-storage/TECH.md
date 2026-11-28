@@ -6,7 +6,7 @@ appetite: big
 status: in_progress
 branch: feature/task-output-storage
 base: develop
-current_phase: P4
+current_phase: P5
 last_updated: '2026-11-28'
 phases:
 - id: P1
@@ -56,7 +56,7 @@ phases:
 - id: P4
   name: 'Spool keeper: task.spool_keep count policy, delete only recorded and confirmed
     copies'
-  status: pending
+  status: done
   satisfies:
   - R6
   depends_on:
@@ -288,22 +288,33 @@ from any host with credentials ([`research/01`](research/01-turso-s3-extraction.
 **Goal:** a client thread deletes a spool file only after its push went elsewhere, was handed to the
 server, and its copy exists, under `task.spool_keep` (unset keeps everything) (PLAN D6, D7).
 
-- [ ] Config: `[task] 'spool_keep': PARAM_UNSET`; `KEYS['task.spool_keep'] = Kind.INT_OR_NONE`;
+- [x] Config: `[task] 'spool_keep': PARAM_UNSET`; `KEYS['task.spool_keep'] = Kind.INT_OR_NONE`;
       `SETTINGS['task.spool_keep'] = COUNT_OR_NONE`; reference entry `.spool_keep` (same commit).
-- [ ] `core.io.SpoolKeeper` (`core.thread.Thread`; `stop()` halts its loop before `super().stop()`;
+- [x] `core.io.SpoolKeeper` (`core.thread.Thread`; `stop()` halts its loop before `super().stop()`;
       local queue with `DEFAULT_LOCAL_TIMEOUT`): `pushed(task_id, pairs)`, `recorded(task_ids)`;
       policy: unset → never delete; `0` → delete each recorded pair whose `exists(locator)` is true;
       `N` → keep the newest N recorded, delete older ones under the same check; identity pairs never
       enter it. Drains its queue on stop.
-- [ ] `client.py`: `put_output` reports successful pushes elsewhere; `ClientCollector.put_remote`
+- [x] `client.py`: `put_output` reports successful pushes elsewhere; `ClientCollector.put_remote`
       (and `finalize`) calls `recorded` after a successful hand-over; `ClientThread` starts the keeper
       when capturing and joins it after the collector, before the heartbeat (PLAN §3 deviation).
-- [ ] Tests: `tests/test_spool_keep.py` (unit policy table; never deletes unrecorded, identity, or
+- [x] Tests: `tests/test_spool_keep.py` (unit policy table; never deletes unrecorded, identity, or
       missing-copy files; integration with a `file://` destination and `spool_keep = 0` and `= 2`;
       default leaves every spool file); `tests/test_bounded_table.py` stays green.
-- [ ] Drive mode `keep`.
-- [ ] Docs: `docs/config.rst` retention paragraph (`task.spool_keep`, per client, unset keeps all,
+- [x] Drive mode `keep`.
+- [x] Docs: `docs/config.rst` retention paragraph (`task.spool_keep`, per client, unset keeps all,
       `0` for `s3://` deployments that want the spool freed).
+- *As built (amendment):* the count is of **tasks**, not files: `N` keeps the spool files of the
+  newest N recorded tasks (a task's `.out`/`.err`/`.csv` go together), so the meaning does not change
+  with `--monitor`. The keeper is built only when the client captures, `task.output` is set **and**
+  `task.spool_keep` is set: unset keeps everything without a thread, and with no destination every
+  push is the identity, so the spool is the only copy and nothing could be removed. It is a plain
+  `core.thread.Thread` loop over one local queue (`pushed`/`recorded` reports, `finish()` sentinel),
+  not an FSM; `stop()` sets its halt flag before `super().stop()`, and `ClientThread.stop()` stops it
+  after the collector. `exists()` raising (store out of reach) keeps the file with a WARNING, as a
+  missing copy does. `configured_spool_keep()` reads the key (checked at load by `SETTINGS`).
+  S3 coverage (`keep = 0` empties the spool; a failed upload under `0` keeps it) is in
+  `tests/test_io_s3.py`.
 - **Verify:** `uv run pytest -v tests/test_spool_keep.py tests/test_io.py tests/test_capture.py tests/test_client.py tests/test_client_return.py tests/test_bounded_table.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh" keep`.
 - **Touches:** `src/hypershell/core/io/__init__.py`, `src/hypershell/core/{config,config_schema}.py`,
   `src/hypershell/client.py`, `tests/`, `docs/`.

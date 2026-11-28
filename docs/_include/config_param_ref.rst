@@ -822,6 +822,21 @@
 
             .. versionadded:: 2.10.0
 
+    ``.spool_keep``
+        Spool files each *client* keeps once they are stored at ``task.output`` (default: none,
+        every spool file is kept).
+
+        A number of tasks: once a task's results have been handed to the *server*, the *client*
+        keeps the spool files of the newest this many such tasks and removes older ones, each only
+        when its stored copy exists. ``0`` removes each task's spool files as soon as its results
+        are handed over. Spool files are never removed without a ``task.output`` destination, since
+        the spool is then the only copy. The count is per *client* process; files a *client* still
+        keeps when it exits stay. See :ref:`Captured Output <config_captured_output_retention>`.
+
+        .. only:: html
+
+            .. versionadded:: 2.10.0
+
 ``[ssh]``
     SSH configuration section.
 

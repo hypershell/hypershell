@@ -16,6 +16,8 @@
 #          under its expansion, every row records the stored path, the spool is kept, and the
 #          binary task reads back unchanged. A destination with an unknown scheme stops the run
 #          before any task is submitted (exit status 3).
+#   keep   The destination run with task.spool_keep = 0: every file is stored and recorded, the
+#          spool holds no file once the run ends, and the binary task reads back from its copy.
 set -eu
 
 mode="${1:-file}"
@@ -87,6 +89,20 @@ case "$mode" in
         grep -q 'Bad task.output destination' refused.out || fail "the refusal does not name task.output"
         [ "$(hs list --count)" -eq 301 ] || fail "a refused run submitted tasks"
         echo "capture_drive destination: OK (903 files stored under out/0, spool kept, bad scheme exit 3)"
+        ;;
+    keep)
+        HYPERSHELL_TASK_OUTPUT="file://$PWD/out/{group}/"
+        HYPERSHELL_TASK_SPOOL_KEEP=0
+        export HYPERSHELL_TASK_OUTPUT HYPERSHELL_TASK_SPOOL_KEEP
+        run_tasks
+        stored="$(find out/0 -type f | wc -l)"
+        [ "$stored" -eq 903 ] || fail "expected 903 stored files, found $stored"
+        files="$(find "$spool" -type f | wc -l)"
+        [ "$files" -eq 0 ] || fail "expected an empty spool, found $files files"
+        elsewhere="$(hs list outpath errpath csvpath -f plain | tr '\t' '\n' | grep -cv "^$PWD/out/0/")" || true
+        [ "$elsewhere" -eq 0 ] || fail "$elsewhere recorded paths are not under the destination"
+        check_binary
+        echo "capture_drive keep: OK (903 files stored under out/0, spool emptied)"
         ;;
     *)
         fail "unknown mode"

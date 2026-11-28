@@ -100,6 +100,7 @@ KEYS: Final[Dict[str, Kind]] = {
     'submit.bundlesize': I, 'submit.bundlewait': D,
     # [task]
     'task.cwd': T, 'task.cores': I, 'task.memory': S, 'task.timeout': D, 'task.signalwait': D, 'task.output': T,
+    'task.spool_keep': Kind.INT_OR_NONE,
     # [ssh]
     'ssh.config': T, 'ssh.args': T,
     'ssh.nodelist': T,  # One host list in place of the table of groups.
@@ -826,6 +827,7 @@ SETTINGS: Final[Dict[str, Range]] = {
     'submit.bundlesize': COUNT, 'submit.bundlewait': DURATION,
     # [task]
     'task.cores': CORES, 'task.memory': SIZE, 'task.timeout': DURATION, 'task.signalwait': DURATION,
+    'task.spool_keep': COUNT_OR_NONE,
     # [autoscale]
     'autoscale.factor': FACTOR, 'autoscale.period': PERIOD, 'autoscale.failed_launches': COUNT_OR_ZERO,
     'autoscale.size.init': COUNT_OR_ZERO, 'autoscale.size.min': COUNT_OR_ZERO, 'autoscale.size.max': COUNT_OR_ZERO,

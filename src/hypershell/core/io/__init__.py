@@ -6,7 +6,8 @@ Captured task output: where it is spooled, where it is stored, and how it is rea
 
 A client spools each task's captured files locally (:func:`spool_path`, :func:`open_spool`), then
 puts them at a destination and records the locator it gets back on the task row. Every reader opens
-that locator through :func:`open`, whatever the scheme. A destination or locator names its scheme
+that locator through :func:`open`, whatever the scheme. A :class:`SpoolKeeper` removes spool files
+whose stored copies are recorded, as `task.spool_keep` allows. A destination or locator names its scheme
 as a URL does (``s3://bucket/prefix``); a value without one is a path, read as ``file://``.
 
 Schemes register a :class:`Destination` backend (:func:`register`): ``file`` (local and shared
@@ -17,13 +18,15 @@ extra). A backend loads its own dependencies only when used.
 
 # Type annotations
 from __future__ import annotations
-from typing import BinaryIO, Dict, Final, IO, Optional, Tuple
+from typing import BinaryIO, Dict, Final, IO, Iterable, List, Optional, Tuple
 
 # Standard libs
 import os
 import re
 import builtins
 from abc import ABC, abstractmethod
+from collections import deque
+from queue import Queue, Empty as QueueEmpty
 
 # External libs
 from cmdkit.config import Configuration, ConfigurationError
@@ -31,11 +34,17 @@ from cmdkit.config import Configuration, ConfigurationError
 # Internal libs
 from hypershell.core.platform import default_path
 from hypershell.core.config import config, blame, PARAM_UNSET
+from hypershell.core.thread import Thread
+from hypershell.core.logging import Logger
 
 # Public interface
 __all__ = ['Destination', 'UnknownScheme', 'register', 'scheme_of', 'backend_for', 'schemes',
            'put', 'open', 'exists', 'delete', 'check_template', 'configured_destination',
-           'shard', 'spool_root', 'spool_path', 'open_spool', 'SHARD_WIDTH']
+           'shard', 'spool_root', 'spool_path', 'open_spool', 'SHARD_WIDTH',
+           'SpoolKeeper', 'configured_spool_keep']
+
+# Initialize logger
+log = Logger.with_name(__name__)
 
 
 SHARD_WIDTH: Final[int] = 2
@@ -199,6 +208,117 @@ def open_spool(path: str, mode: str = 'w') -> IO:
     """Open the spool file at `path` for writing, making its directories as needed."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return builtins.open(path, mode=mode)
+
+
+def configured_spool_keep(base: Optional[Configuration] = None) -> Optional[int]:
+    """
+    The `task.spool_keep` count (None when it is unset: every spool file is kept).
+
+    The value was checked against its range when the configuration loaded.
+    """
+    base = config if base is None else base
+    value = base.task.get('spool_keep', PARAM_UNSET)
+    if value is None or value == '' or value == PARAM_UNSET:
+        return None
+    return int(value)
+
+
+# A spooled file and the locator of its stored copy.
+SpoolPair = Tuple[str, str]
+
+
+class SpoolKeeper(Thread):
+    """
+    Remove a client's spool files once their stored copies are recorded, keeping the newest `keep` tasks'.
+
+    The executors report each file stored somewhere other than its spool (:meth:`pushed`), and the
+    collector reports the tasks whose results it has handed to the server (:meth:`recorded`). A
+    recorded task's spool files join the kept ones; past the newest `keep` tasks, the oldest are
+    removed, each only when its stored copy exists at that moment. A file whose copy cannot be
+    confirmed is left in place, so the spool never loses the only full copy. Files the client still
+    keeps when it exits stay. :meth:`finish` drains what was reported and ends the thread.
+    """
+
+    keep: int
+    reports: Queue[Optional[Tuple[str, object]]]
+    pending: Dict[str, List[SpoolPair]]
+    kept: deque[List[SpoolPair]]
+    removed: int
+    halted: bool
+
+    def __init__(self: SpoolKeeper, keep: int) -> None:
+        """Keep the newest `keep` recorded tasks' spool files (0: remove each once recorded)."""
+        super().__init__(name='hypershell-spool-keeper')
+        if keep < 0:
+            raise ValueError(f'Spool keep count must not be negative ({keep})')
+        self.keep = keep
+        self.reports = Queue()
+        self.pending = {}
+        self.kept = deque()
+        self.removed = 0
+        self.halted = False
+
+    def pushed(self: SpoolKeeper, task_id: str, pairs: Iterable[SpoolPair]) -> None:
+        """Report the task's spool files that were stored elsewhere, each with its copy's locator."""
+        pairs = [(spool, locator) for spool, locator in pairs if spool != locator]
+        if pairs:
+            self.reports.put(('pushed', (task_id, pairs)))
+
+    def recorded(self: SpoolKeeper, task_ids: Iterable[str]) -> None:
+        """Report tasks whose results, with the locators, were handed to the server."""
+        self.reports.put(('recorded', list(task_ids)))
+
+    def finish(self: SpoolKeeper) -> None:
+        """End the thread once every report so far is handled."""
+        self.reports.put(None)
+
+    def run_with_exceptions(self: SpoolKeeper) -> None:
+        """Handle reports until finished or halted."""
+        from hypershell.core.queue import DEFAULT_LOCAL_TIMEOUT  # Loaded with the client already
+        log.debug(f'Started (spool keeper: keep {self.keep})')
+        while not self.halted:
+            try:
+                report = self.reports.get(timeout=DEFAULT_LOCAL_TIMEOUT)
+            except QueueEmpty:
+                continue
+            if report is None:
+                break
+            kind, data = report
+            if kind == 'pushed':
+                task_id, pairs = data
+                self.pending[task_id] = pairs
+            else:
+                self.handle_recorded(data)
+        log.debug(f'Done (spool keeper: removed {self.removed} files, kept {sum(map(len, self.kept))})')
+
+    def handle_recorded(self: SpoolKeeper, task_ids: List[str]) -> None:
+        """Keep the recorded tasks' pushed files, then remove the oldest past the count."""
+        for task_id in task_ids:
+            pairs = self.pending.pop(task_id, None)
+            if pairs:
+                self.kept.append(pairs)
+        while len(self.kept) > self.keep and not self.halted:
+            for spool, locator in self.kept.popleft():
+                self.remove(spool, locator)
+
+    def remove(self: SpoolKeeper, spool: str, locator: str) -> None:
+        """Remove the spool file when its stored copy exists; otherwise leave it."""
+        try:
+            if not exists(locator):
+                log.warning(f'Spool file kept: no stored copy at {locator} ({spool})')
+                return
+            delete(spool)
+            self.removed += 1
+            log.trace(f'Spool file removed: {spool} (stored at {locator})')
+        except Exception as error:
+            cause = str(error).replace('\n', ' ')
+            log.warning(f'Spool file kept: {error.__class__.__name__}: {cause} ({spool})')
+
+    def stop(self: SpoolKeeper, wait: bool = False, timeout: Optional[int] = None) -> None:
+        """Halt at once, leaving any spool file not yet handled."""
+        log.warning('Stopping (spool keeper)')
+        self.halted = True
+        super().stop(wait=wait, timeout=timeout)
 
 
 # Backends registered at import (each loads its own dependencies only when used).
