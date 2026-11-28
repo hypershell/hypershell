@@ -123,6 +123,36 @@ Every launch names its zone, whether or not a topology is published: ``{zone}`` 
 its arguments is replaced by the zone's name (``default`` for the default zone), and the launched
 process has it in ``HYPERSHELL_ZONE``.
 
+.. _cli_relay_output:
+
+Captured output at a site
+-------------------------
+
+.. versionadded:: 2.10.0
+
+A relay has no ``--capture``. Its site *clients* capture each task's output exactly when the relay
+has a destination for it: set ``task.output`` where the relay reads its configuration (its file, or
+``HYPERSHELL_TASK_OUTPUT`` in its environment) and every site *client*, of every zone, is launched
+with ``--capture`` and handed that destination in its environment, never as an option. Each task's
+files are spooled on the node that ran it and stored at the destination when it ends, and the row
+upstream records the stored location, so ``hs info --stdout`` / ``--stderr`` on the upstream side
+reads it from there. Use a destination both sides reach: an ``s3://`` location (see
+:ref:`object storage <config_captured_output_s3>`), or a filesystem path mounted at both.
+
+.. code-block:: toml
+
+    [task]
+    output = "s3://my-bucket/campaign/{group}/"
+    spool_keep = 0
+
+The ``[task]`` table reaches the site *clients* with the rest of the relay's configuration (only the
+``[relay]`` table is kept from them), so ``task.spool_keep`` there sets how much of the spool each
+site *client* keeps (:ref:`spool retention <config_captured_output_retention>`). The credentials for
+an ``s3://`` destination come from the standard AWS configuration and must reach the site *clients*
+too, through the environment the launcher passes on or the nodes' own AWS configuration. A
+destination that does not begin with a known scheme or ``/`` stops the relay before it starts
+(exit status 3). Without ``task.output``, site *clients* capture nothing, as before.
+
 What a relay does not do
 ------------------------
 
@@ -132,9 +162,16 @@ keeps it running when that hop fails. It is not meant for, and does not provide:
 - **More throughput.** A relay adds a hop. Tasks run no faster at its site than they would on
   *clients* connected straight to the upstream *server*; it holds at most about two rounds of work
   per site *client*, so it never takes more than its site can run soon.
-- **Cancellation or output retrieval across sites.** ``hs update`` on the upstream *server* does not
-  reach a task the relay already holds, and ``hs info --stdout`` / ``--stderr`` reads captured output
-  from the host that ran the task, which upstream may have no route to.
+- **Cancellation across sites.** ``hs update`` on the upstream *server* does not reach a task the
+  relay already holds.
+- **Output on the site's own disks, read upstream.** Without a destination, a relay's site
+  *clients* do not capture output, and a path on a site node is not one upstream can read. Set
+  ``task.output`` to a location both sides reach (see :ref:`Captured output at a site
+  <cli_relay_output>`).
+
+.. versionchanged:: 2.10.0
+   Captured output at a site is reachable upstream through a configured ``task.output``
+   destination.
 
 A task cut for the relay upstream but not yet confirmed when the relay dies (or when its connection
 drops) stays assigned upstream with no *client*; this window exists for every *client*, and is larger

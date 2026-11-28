@@ -60,6 +60,7 @@ from hypershell.core.logging import Logger, INSTANCE
 from hypershell.core.queue import QueueClient, QueueConfig
 from hypershell.core.reconnect import UpstreamLink, LinkDown, TLSMismatchError
 from hypershell.core.thread import Thread, join_waking
+from hypershell.core import io as output_io
 from hypershell.core.tls import (TLSConfig, TLSError, DEFAULT_HANDSHAKE, handshake_seconds,
                                  from_namespace as tls_from_namespace)
 from hypershell.core.types import parse_period, UnitError, ranged
@@ -511,6 +512,13 @@ class RelayThread(Thread):
         remote_exe (str, optional):
             Program every site client, of every zone, is launched as.
             See :const:`~hypershell.cluster.remote.DEFAULT_REMOTE_EXE`.
+
+        capture (bool, optional):
+            Site clients, of every zone, capture each task's output (default: False).
+
+        output (str, optional):
+            Output destination template every capturing site client is handed in its environment
+            (`task.output`); a task's files are stored there and its row records where they went.
     """
 
     cluster: AutoScalingCluster
@@ -564,7 +572,9 @@ class RelayThread(Thread):
                  max_size: Optional[int] = None,
                  init_size: Optional[int] = None,
                  advertise: Optional[str] = None,
-                 remote_exe: Optional[str] = None) -> None:
+                 remote_exe: Optional[str] = None,
+                 capture: bool = False,
+                 output: Optional[str] = None) -> None:
         """Initialize the site and the upstream side."""
         bundlesize = site_bundlesize(bundlesize, num_threads)
         remote_exe = remote_exe or DEFAULT_REMOTE_EXE
@@ -584,12 +594,12 @@ class RelayThread(Thread):
                                     template=template, client_timeout=client_timeout,
                                     period=period, evict_after=evict, init_size=fallback.init,
                                     min_size=fallback.min, max_size=fallback.max, view=self.view,
-                                    advertise=advertise, remote_exe=remote_exe)
+                                    advertise=advertise, remote_exe=remote_exe, capture=capture, output=output)
         self.fleets = [zone_fleet(zone_launch(self.cluster, name, launcher=settings[name]['launcher'],
                                               launcher_args=settings[name]['launcher_args'],
                                               num_threads=num_threads, bundlesize=bundlesize, bundlewait=bundlewait,
                                               template=template, client_timeout=client_timeout, tls=tls,
-                                              remote_exe=remote_exe),
+                                              remote_exe=remote_exe, capture=capture, output=output),
                                   name, size=settings[name]['size'], period=period,
                                   init_size=bounds[name][1].init, min_size=bounds[name][1].min,
                                   max_size=bounds[name][1].max, view=self.view)
@@ -1243,7 +1253,9 @@ class RelayApp(ReadingMixin, Application):
                              evict=self.durations['server.evict'],
                              period=self.site_period,
                              advertise=self.advertise_host,
-                             remote_exe=self.client_exe)
+                             remote_exe=self.client_exe,
+                             capture=self.output is not None,
+                             output=self.output)
         try:
             thread.start()
             join_waking(thread)
@@ -1273,6 +1285,7 @@ class RelayApp(ReadingMixin, Application):
         self.durations  # noqa: checked when first read
         self.check_bounds()
         self.check_handshake()
+        self.output  # noqa: refused here, before the site is touched
 
     @staticmethod
     def check_handshake() -> None:
@@ -1282,6 +1295,15 @@ class RelayApp(ReadingMixin, Application):
                 handshake_seconds(config.server.tls.get('handshake', DEFAULT_HANDSHAKE))
             except TLSError as error:
                 raise ArgumentError(str(error)) from error
+
+    @functools.cached_property
+    def output(self: RelayApp) -> Optional[str]:
+        """The output destination (`task.output`) site clients store captured output at, checked; None if unset.
+
+        A relay has no ``--capture``: its site clients capture exactly when a destination is set, so
+        their output is reachable from wherever the destination is, upstream included.
+        """
+        return output_io.configured_destination()
 
     @functools.cached_property
     def advertise_host(self: RelayApp) -> Optional[str]:

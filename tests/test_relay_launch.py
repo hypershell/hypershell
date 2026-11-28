@@ -41,7 +41,7 @@ from cmdkit.config import Configuration, Namespace
 from hypershell.core.config import config, DEFAULT_AUTH, ConfigurationError
 from hypershell.relay import RelayThread, RelayApp, site_bundlesize, zone_options
 from hypershell.core.queue import QueueConfig
-from hypershell.cluster.launch import ClientLaunch, AUTH_ENV, OMPI_ENV_LIST, ZONE_ENV
+from hypershell.cluster.launch import ClientLaunch, AUTH_ENV, OMPI_ENV_LIST, ZONE_ENV, OUTPUT_ENV
 from hypershell.relay.site import (site_cluster, site_launch, fence_site, scrub_environment, check_invocation,
                                    check_exports, CredentialFenceError, site_config_copy, zone_launch, zone_fleet,
                                    end_site_clients)
@@ -819,3 +819,83 @@ def test_relay_fences_the_launch_of_every_zone_before_connecting(monkeypatch) ->
     with pytest.raises(SiteStarted):
         clean.run_with_exceptions()
     assert len(links) == 1 and started.is_set()
+
+
+# --- Captured output at the site ----------------------------------------------------------------
+
+
+DESTINATION = 's3://hs-test/campaign/{group}/'
+
+
+def fleet_launches(relay: RelayThread) -> List[ClientLaunch]:
+    """The launch of the cluster's own fleet and of each further fleet."""
+    return [relay.cluster.autoscaler.machine.launch, *(fleet.machine.launch for fleet in relay.fleets)]
+
+
+@mark.unit
+@mark.parametrize('launcher', ['srun --exact', 'mpirun -np 1', None])
+def test_site_clients_capture_under_a_destination(launcher: str) -> None:
+    """Given a destination, every zone's site clients capture, and get the destination in their environment,
+    never as an option; Open MPI is asked to forward it beside the key."""
+    relay = RelayThread(address=('127.0.0.1', free_port()), zones=['cpu', 'gpu'], launcher=launcher,
+                        capture=True, output=DESTINATION)
+    for launch in fleet_launches(relay):
+        assert '--capture' in launch.argv and '--monitor' not in launch.argv
+        assert not any(DESTINATION in word for word in launch.argv)
+        assert launch.env[OUTPUT_ENV] == DESTINATION
+        if launcher and launcher.startswith('mpirun'):
+            assert launch.env[OMPI_ENV_LIST].split(';') == [AUTH_ENV, OUTPUT_ENV]
+
+
+@mark.unit
+def test_site_clients_without_a_destination_never_capture() -> None:
+    """Without a destination, site clients capture nothing and are handed nothing, as before."""
+    relay = RelayThread(address=('127.0.0.1', free_port()), zones=['cpu', 'gpu'], launcher='srun')
+    for launch in fleet_launches(relay):
+        assert '--capture' not in launch.argv
+        assert set(launch.env) == {AUTH_ENV, ZONE_ENV}
+    cluster = site_cluster(address=('127.0.0.1', free_port()), output=DESTINATION)  # Not capturing: not handed over
+    assert OUTPUT_ENV not in site_launch(cluster).env and '--capture' not in site_launch(cluster).argv
+    launch = zone_launch(cluster, 'gpu', capture=True)
+    assert '--capture' in launch.argv and OUTPUT_ENV not in launch.env
+
+
+@mark.unit
+def test_destination_crosses_the_site_fence(tmp_path: Path) -> None:
+    """The destination reaches site clients by configuration: its variable survives the scrub, and the
+    `[task]` table survives in the site's copy of the configuration file."""
+    path, target = tmp_path / 'config.toml', tmp_path / 'relay.db.site.toml'
+    path.write_text(f'[relay.upstream]\nauth = "{KEY}"\n[task]\noutput = "{DESTINATION}"\nspool_keep = 0\n')
+    environ = {**relay_environment(config_file=str(path)), OUTPUT_ENV: DESTINATION,
+               'HYPERSHELL_TASK_SPOOL_KEEP': '0'}
+    removed = scrub_environment(KEY, environ, site_config=str(target))
+    assert OUTPUT_ENV not in removed and 'HYPERSHELL_TASK_SPOOL_KEEP' not in removed
+    assert environ[OUTPUT_ENV] == DESTINATION
+    assert environ['HYPERSHELL_CONFIG_FILE'] == str(target)
+    assert tomllib.loads(target.read_text())['task'] == {'output': DESTINATION, 'spool_keep': 0}
+
+
+@mark.unit
+@mark.parametrize('value, expected', [(None, None), ('', None), (DESTINATION, DESTINATION),
+                                      ('/scratch/out/{group}', '/scratch/out/{group}')])
+def test_relay_output_from_configuration(monkeypatch, value: str, expected: str) -> None:
+    """The relay reads its destination from `task.output`; unset or empty is none (its site clients do not capture)."""
+    from hypershell.core import io as output_io
+    layers = {'default': {'task': {'output': '<none>'}}}
+    if value is not None:
+        layers['env'] = {'task': {'output': value}}
+    monkeypatch.setattr(output_io, 'config', Configuration(**layers))
+    assert RelayApp.from_cmdline([]).output == expected
+
+
+@mark.integration
+@mark.parametrize('value', ['ftp://nowhere/', 'relative/out'])
+def test_relay_refuses_a_bad_destination(temp_site: Path, value: str) -> None:
+    """A destination the site clients could not use stops the relay before it starts (exit status 3)."""
+    env = {**os.environ, 'HYPERSHELL_RELAY_UPSTREAM_AUTH': 'x' * 32, OUTPUT_ENV: value,
+           'HYPERSHELL_RELAY_DATABASE': str(Path(temp_site) / 'relay.db')}
+    proc = subprocess.run(['hs', 'relay', '-H', 'localhost', '-p', str(free_port()), '--port', str(free_port())],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60, text=True)
+    assert proc.returncode == exit_status.bad_config, proc.stderr
+    assert 'Bad task.output destination (from: HYPERSHELL_TASK_OUTPUT)' in proc.stderr
+    assert 'Traceback' not in proc.stderr

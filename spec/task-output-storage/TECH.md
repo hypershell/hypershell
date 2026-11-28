@@ -6,7 +6,7 @@ appetite: big
 status: in_progress
 branch: feature/task-output-storage
 base: develop
-current_phase: P5
+current_phase: P6
 last_updated: '2026-11-28'
 phases:
 - id: P1
@@ -71,7 +71,7 @@ phases:
 - id: P5
   name: 'Relay: site clients capture to the relay''s destination; upstream hs info
     reads s3 output'
-  status: pending
+  status: done
   satisfies:
   - R7
   - R2
@@ -325,17 +325,26 @@ server, and its copy exists, under `task.spool_keep` (unset keeps everything) (P
 destination by configuration, so an upstream `hs info` reads output that ran at a site under
 `s3://` (PLAN D8, [`research/03`](research/03-launch-and-relay.md)).
 
-- [ ] `relay/site.py`: `zone_launch(..., capture=False, output=None)` → `client_launch`;
+- [x] `relay/site.py`: `zone_launch(..., capture=False, output=None)` → `client_launch`;
       `site_cluster(..., capture=False, output=None)`; `relay/__init__.py`: `RelayThread.__init__`
       threads both to `site_cluster` and every per-zone `zone_launch`; `RelayApp` resolves its
       `task.output` with `check_template` at start and sets `capture=True` when it is set.
-- [ ] Tests: `tests/test_relay_launch.py` (capture and handover per mode; none without a
+- [x] Tests: `tests/test_relay_launch.py` (capture and handover per mode; none without a
       destination; `HYPERSHELL_TASK_OUTPUT` survives `scrub_environment()`, `[task]` survives
       `site_config_copy()`); `tests/test_relay_output.py` (integration: upstream server and relay as
       separate processes, moto server, `task.output = s3://…` at the relay, upstream
       `hs info --stdout` reads the object byte-for-byte).
-- [ ] Docs: `docs/cli/relay.rst` (site clients capture under a destination; replace the stranded-
+- [x] Docs: `docs/cli/relay.rst` (site clients capture under a destination; replace the stranded-
       output note, `versionchanged:: 2.10.0`).
+- *As built:* `RelayApp.output` (a cached property) is `core.io.configured_destination()`, read in
+  `check_args` so a bad template exits 3 before the site is touched; `RelayApp.run` passes
+  `capture=self.output is not None` and `output=self.output`. `zone_launch` hands `output` to
+  `client_launch` only when `capture` is set, so a destination never reaches a client that does not
+  capture. `[task]` (with `spool_keep`) and `HYPERSHELL_TASK_SPOOL_KEEP` crossing the fence are pinned
+  beside the destination. `tests/test_relay_output.py` runs the upstream server and relay as separate
+  processes (the `test_relay_workload` harness) with a moto server; it also pins that a relay with no
+  destination records no output paths. `docs/cli/relay.rst` gains a "Captured output at a site"
+  section and the stranded-output bullet is replaced (`versionadded`/`versionchanged:: 2.10.0`).
 - **Verify:** `uv run pytest -v tests/test_relay_output.py tests/test_relay_launch.py tests/test_relay_fsm.py tests/test_cluster_launch.py`.
 - **Touches:** `src/hypershell/relay/{__init__,site}.py`, `tests/`, `docs/cli/relay.rst`.
 
