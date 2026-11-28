@@ -41,7 +41,7 @@ from hypershell.data.model import DEFAULT_ZONE_NAME
 from hypershell.cluster.demand import ZoneRef
 
 # Public interface
-__all__ = ['AUTH_ENV', 'OMPI_ENV_LIST', 'ZONE_ENV', 'ZONE_WORD', 'MPI_LAUNCHERS', 'SSH_NO_KEY_MESSAGE',
+__all__ = ['AUTH_ENV', 'OMPI_ENV_LIST', 'ZONE_ENV', 'ZONE_WORD', 'OUTPUT_ENV', 'MPI_LAUNCHERS', 'SSH_NO_KEY_MESSAGE',
            'WILDCARD_BINDS', 'ClientLaunch', 'LaunchActuator', 'advertised_host', 'client_launch',
            'is_mpi_launcher', 'ssh_env_exports', 'ssh_launch_args', 'ssh_remote_script', 'redact_secrets']
 
@@ -54,6 +54,9 @@ ZONE_ENV: Final[str] = 'HYPERSHELL_ZONE'
 
 ZONE_WORD: Final[str] = '{zone}'
 """Text replaced by the zone's name in the launcher and its arguments of a launch that exposes its zone."""
+
+OUTPUT_ENV: Final[str] = 'HYPERSHELL_TASK_OUTPUT'
+"""Variable that gives launched clients the output destination (`task.output`) the cluster checked."""
 
 MPI_LAUNCHERS: Final[FrozenSet[str]] = frozenset({'mpirun', 'mpiexec', 'orterun', 'prterun'})
 """Program names of launchers that Open MPI may provide, which forward the key variable only by name."""
@@ -190,7 +193,8 @@ def client_launch(remote_exe: str,
                   ratelimit: float = None,
                   tls_enabled: bool = True,
                   zone: Optional[str] = None,
-                  expose_zone: bool = False) -> ClientLaunch:
+                  expose_zone: bool = False,
+                  output: Optional[str] = None) -> ClientLaunch:
     """
     Build the client invocation for a cluster launch.
 
@@ -220,6 +224,11 @@ def client_launch(remote_exe: str,
     never replaced, and Open MPI is not asked to forward :const:`ZONE_ENV`: the launcher reads it
     where it starts, and the client gets its zone from `--zone` alone.
 
+    With `output` (an output destination template, given when the clients capture), the clients
+    get it as configuration, never as an option: launcher modes set :const:`OUTPUT_ENV` in the
+    environment and Open MPI is asked to forward it beside the key; an SSH launch exports it as one
+    more `NAME=value` word, in place of any value `ssh_exports` holds for it.
+
     The calling process's environment is read, never modified.
 
     Example:
@@ -239,7 +248,7 @@ def client_launch(remote_exe: str,
         if expose_zone:
             raise ValueError('An SSH launch does not expose its zone (a launcher mode does)')
         script = ssh_remote_script(remote_exe, options)
-        exports = ssh_env_exports(ssh_exports or {})
+        exports = ssh_env_exports({**(ssh_exports or {}), **({OUTPUT_ENV: output} if output else {})})
         return ClientLaunch(argv=[*launcher[:1], *ssh_launch_args([*launcher[1:], *launcher_args]),
                                   '-T', ssh_host, *exports, 'sh', '-c', shlex.quote(script)],
                             env={}, stdin=auth + '\n', inherit_env=True)
@@ -248,11 +257,16 @@ def client_launch(remote_exe: str,
         name = DEFAULT_ZONE_NAME if zone is None else zone
         launcher_words = [word.replace(ZONE_WORD, name) for word in launcher_words]
         env[ZONE_ENV] = name
+    forwarded = [AUTH_ENV]
+    if output:
+        env[OUTPUT_ENV] = output
+        forwarded.append(OUTPUT_ENV)
     if launcher and is_mpi_launcher(launcher[0]):
         if any(is_forward_option(word) for word in launcher_words[1:]):
-            launcher_words.extend([OMPI_FORWARD, AUTH_ENV])
+            for variable in forwarded:
+                launcher_words.extend([OMPI_FORWARD, variable])
         else:
-            env[OMPI_ENV_LIST] = ompi_env_list()
+            env[OMPI_ENV_LIST] = ompi_env_list(*forwarded[1:])
     return ClientLaunch(argv=[*launcher_words, remote_exe, 'client', *options], env=env)
 
 
@@ -546,12 +560,13 @@ def client_options(address: Tuple[str, int],
     return options
 
 
-def ompi_env_list() -> str:
-    """Value of :const:`OMPI_ENV_LIST` that adds :const:`AUTH_ENV` to any names already set."""
+def ompi_env_list(*extra: str) -> str:
+    """Value of :const:`OMPI_ENV_LIST` that adds :const:`AUTH_ENV`, then each of `extra`, to any names already set."""
     current = {**os.environ, **load_task_env()}.get(OMPI_ENV_LIST, '')
     names = [name for name in current.split(';') if name]
-    if AUTH_ENV not in names:
-        names.append(AUTH_ENV)
+    for name in (AUTH_ENV, *extra):
+        if name not in names:
+            names.append(name)
     return ';'.join(names)
 
 

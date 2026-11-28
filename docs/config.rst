@@ -119,6 +119,51 @@ the use of colors in all console output.
 
 ------
 
+.. _config_captured_output:
+
+Captured Output
+---------------
+
+.. versionadded:: 2.10.0
+
+|
+
+With ``--capture`` (and ``--monitor``), a client writes each task's standard output, standard error
+and resource metrics to files of their own, and the task records where they are, so that
+``hs info --stdout``, ``--stderr`` and ``--perf`` (and ``hs run``) can show them later from any host
+that can reach them. These options remain the switch: without them nothing is written, and
+``-o``/``-e`` still redirect every task's output to one place.
+
+**The spool.** A client always writes a task's files on its own host first, in the site's
+``lib/task/`` directory, sharded by the last four hex digits of the task id, as in
+``lib/task/9f/3a/<id>.out``. Two levels of 256 directories keep any one directory small even for
+millions of tasks. The task's ``TASK_OUTPATH``, ``TASK_ERRPATH`` and ``TASK_CSVPATH`` name these
+files. With no destination configured the spool is the output, and the task records these paths.
+
+**A destination.** Set ``task.output`` to send each finished task's files somewhere else: a
+directory on a shared filesystem, given as a ``file://`` URL or a plain absolute path. When the task
+ends the client copies its files there, sharded the same way, and the task records the copy's path.
+
+.. code-block:: toml
+
+    [task]
+    output = "file:///scratch/run/{group}/"
+
+The value is a template, expanded for each task as a command template is, against the task's
+arguments, with these named fields: ``{id}``, ``{attempt}``, ``{group}``, ``{client_host}``,
+``{slot}`` and ``{slot_count}`` (see :ref:`templates <templates>`). A ``file://`` destination names
+this host (``file:///path`` or ``file://localhost/path``).
+
+A value that does not begin with a known scheme or ``/`` stops ``hs cluster`` or ``hs client``
+before any task is submitted or run (exit status 3), naming where the value came from. If a task's
+destination cannot be expanded, or a file cannot be stored, the client logs an error and the task
+keeps its spool path: its output is never lost and its exit status is its own.
+
+``hs cluster`` hands its destination to the clients it launches through their environment
+(``HYPERSHELL_TASK_OUTPUT``), never as an option, in every launch mode.
+
+------
+
 Signals
 -------
 

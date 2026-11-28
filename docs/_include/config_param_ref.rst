@@ -807,6 +807,21 @@
                starts (exit status 3), naming the key, the range and the file or variable it came
                from.
 
+    ``.output``
+        Destination for captured task output (default: none, output stays in the client's spool).
+
+        A URL template naming a directory or prefix, such as ``file:///scratch/run/{group}/`` or a
+        plain absolute path. With ``--capture`` or ``--monitor``, each finished task's files are
+        stored under it, sharded by task id, and the task records where they went. The template
+        takes the task's arguments as a command template does, with ``{id}``, ``{attempt}``,
+        ``{group}``, ``{client_host}``, ``{slot}`` and ``{slot_count}`` as named fields. A value
+        that does not begin with a known scheme or ``/`` stops the command before it starts (exit
+        status 3). See :ref:`Captured Output <config_captured_output>`.
+
+        .. only:: html
+
+            .. versionadded:: 2.10.0
+
 ``[ssh]``
     SSH configuration section.
 

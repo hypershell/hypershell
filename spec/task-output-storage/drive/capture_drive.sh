@@ -11,6 +11,11 @@
 #   file   300 tasks and one binary task under --capture --monitor: every file is in its shard, no
 #          directory at the two shard levels holds more than 256 entries, and `hs info --stdout`
 #          returns the binary task's bytes unchanged.
+#   destination
+#          The same run with task.output set to a file:// template: every file is stored, sharded,
+#          under its expansion, every row records the stored path, the spool is kept, and the
+#          binary task reads back unchanged. A destination with an unknown scheme stops the run
+#          before any task is submitted (exit status 3).
 set -eu
 
 mode="${1:-file}"
@@ -64,6 +69,24 @@ case "$mode" in
         check_binary
         top="$(ls -A "$spool" | wc -l)"
         echo "capture_drive file: OK (301 tasks, 903 files in $((top)) first-level shards)"
+        ;;
+    destination)
+        HYPERSHELL_TASK_OUTPUT="file://$PWD/out/{group}/"
+        export HYPERSHELL_TASK_OUTPUT
+        run_tasks
+        stored="$(find out/0 -type f | wc -l)"
+        [ "$stored" -eq 903 ] || fail "expected 903 stored files, found $stored"
+        files="$(find "$spool" -type f | wc -l)"
+        [ "$files" -eq 903 ] || fail "expected 903 spool files kept, found $files"
+        check_fanout out/0
+        elsewhere="$(hs list outpath errpath csvpath -f plain | tr '\t' '\n' | grep -cv "^$PWD/out/0/")" || true
+        [ "$elsewhere" -eq 0 ] || fail "$elsewhere recorded paths are not under the destination"
+        check_binary
+        HYPERSHELL_TASK_OUTPUT="ftp://nowhere/" hs cluster tasks.in --capture > refused.out 2>&1 && status=0 || status=$?
+        [ "$status" -eq 3 ] || fail "an unknown scheme exited $status, not 3"
+        grep -q 'Bad task.output destination' refused.out || fail "the refusal does not name task.output"
+        [ "$(hs list --count)" -eq 301 ] || fail "a refused run submitted tasks"
+        echo "capture_drive destination: OK (903 files stored under out/0, spool kept, bad scheme exit 3)"
         ;;
     *)
         fail "unknown mode"

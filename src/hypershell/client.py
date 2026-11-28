@@ -587,6 +587,10 @@ def task_env(task: Task, slot: int = 0, slot_count: int = 1) -> Dict[str, str]:
     }
 
 
+# Captured files pushed to a destination when a task ends: task column and file extension.
+CAPTURED_FILES: Final[Tuple[Tuple[str, str], ...]] = (('outpath', 'out'), ('errpath', 'err'), ('csvpath', 'csv'))
+
+
 # Global CPU count and main memory tracking variables
 executor_lock: Lock = Lock()
 cores_total: int = CPU_COUNT
@@ -733,6 +737,7 @@ class TaskState(State, Enum):
     PUT_LOCAL = 11
     FINAL = 12
     HALT = 13
+    PUT_OUTPUT = 14
 
 
 # Internal `exit_status` sentinels for tasks that never actually ran.
@@ -757,6 +762,8 @@ class TaskExecutor(StateMachine):
     redirect_monitor: IO | None
     monitor: bool
     capture: bool
+    destination_template: Optional[Template]
+    destination: Optional[str]
 
     received: datetime
     elapsed: timedelta
@@ -788,8 +795,9 @@ class TaskExecutor(StateMachine):
                  monitor: bool = False,
                  timeout: int = None,
                  signalwait: int = DEFAULT_SIGNALWAIT,
-                 ratelimit: float = None) -> None:
-        """Initialize task executor."""
+                 ratelimit: float = None,
+                 destination: Optional[str] = None) -> None:
+        """Initialize task executor; `destination` is the output destination template, if any."""
         self.id = id
         self.slot_count = slot_count
         self.template = Template(template, shell_env=inherited_task_env)
@@ -803,6 +811,8 @@ class TaskExecutor(StateMachine):
         self.timeout = timeout
         self.signalwait = signalwait
         self.ratelimit = ratelimit
+        self.destination_template = None if not destination else Template(destination, shell_env=inherited_task_env)
+        self.destination = None
 
     @property
     def slot(self: TaskExecutor) -> int:
@@ -822,6 +832,7 @@ class TaskExecutor(StateMachine):
             TaskState.STOP_TASK: self.stop_task,
             TaskState.TERM_TASK: self.term_task,
             TaskState.KILL_TASK: self.kill_task,
+            TaskState.PUT_OUTPUT: self.put_output,
             TaskState.WAIT_RATE: self.wait_ratelimit,
             TaskState.PUT_LOCAL: self.put_local,
             TaskState.FINAL: self.finalize,
@@ -844,6 +855,7 @@ class TaskExecutor(StateMachine):
 
     def create_task(self: TaskExecutor) -> TaskState:
         """Expand template and initialize task command-line."""
+        self.destination = None
         try:
             self.task.client_id = INSTANCE
             self.task.client_host = HOSTNAME
@@ -863,7 +875,30 @@ class TaskExecutor(StateMachine):
             self.task.exit_status = TASK_RESOURCE_ERROR
             return TaskState.PUT_LOCAL
         else:
+            self.destination = self.expand_destination()
             return TaskState.START_TASK
+
+    def expand_destination(self: TaskExecutor) -> Optional[str]:
+        """
+        The output destination for the current task, or None to leave its output in the spool.
+
+        The destination template expands against the task arguments, with the task's `id`,
+        `attempt`, `group`, `client_host`, `slot` and `slot_count` as named fields. A failed
+        expansion, or one that names no registered scheme, is logged and the output stays in the
+        spool: the command itself is fine, so the task still runs.
+        """
+        if self.destination_template is None:
+            return None
+        context = {'id': self.task.id, 'attempt': self.task.attempt, 'group': self.task.group,
+                   'client_host': self.task.client_host, 'slot': self.slot, 'slot_count': self.slot_count}
+        try:
+            if not (destination := self.destination_template.expand(self.task.args, context=context)):
+                raise ValueError('expanded to nothing')
+            return output_io.check_template(destination)
+        except Exception as error:
+            log.error(f'Output destination expansion failed for task ({self.task.id}): {error} '
+                      f'(output kept in the spool)')
+            return None
 
     def start_task(self: TaskExecutor) -> TaskState:
         """Start current task locally."""
@@ -919,7 +954,7 @@ class TaskExecutor(StateMachine):
                 self.redirect_monitor.close()
                 clear_processes(self.process.pid)
             release_resources(self.task)
-            return TaskState.WAIT_RATE
+            return TaskState.PUT_OUTPUT if self.destination else TaskState.WAIT_RATE
         except TimeoutExpired:
             self.elapsed = datetime.now().astimezone() - self.task.start_time
             elapsed_nearest_second = timedelta(seconds=round(self.elapsed.total_seconds()))
@@ -1010,6 +1045,29 @@ class TaskExecutor(StateMachine):
         self.attempted_sigkill = True
         return TaskState.WAIT_TASK
 
+    def put_output(self: TaskExecutor) -> TaskState:
+        """
+        Push the task's spooled files to its destination and record where each one went.
+
+        Each file stored is replaced on the task by its locator. A file that fails to store is
+        logged and the task keeps its spool path, so the output is never lost; the exit status is
+        never changed, since the task itself ran. The spool file is left in place.
+        """
+        for column, ext in CAPTURED_FILES:
+            spool = getattr(self.task, column)
+            if not spool:
+                continue
+            try:
+                locator = output_io.put(spool, self.destination, f'{self.task.id}.{ext}')
+            except Exception as error:
+                cause = str(error).replace('\n', ' ')
+                log.error(f'Output push failed for task ({self.task.id}): {self.destination}: '
+                          f'{error.__class__.__name__}: {cause} (kept {spool})')
+                continue
+            setattr(self.task, column, locator)
+            log.debug(f'Output pushed for task ({self.task.id}): {locator}')
+        return TaskState.WAIT_RATE
+
     def wait_ratelimit(self: TaskExecutor) -> TaskState:
         """Ensure the rate limit is not exceeded."""
         if not self.ratelimit:
@@ -1065,7 +1123,8 @@ class TaskThread(Thread):
                  redirect_errors: IO = None,
                  timeout: int = None,
                  signalwait: int = DEFAULT_SIGNALWAIT,
-                 ratelimit: float = None) -> None:
+                 ratelimit: float = None,
+                 destination: Optional[str] = None) -> None:
         """Initialize task executor."""
         self.id = id
         super().__init__(name=f'hypershell-executor-{id}')
@@ -1073,7 +1132,7 @@ class TaskThread(Thread):
                                     template=template,
                                     redirect_output=redirect_output, redirect_errors=redirect_errors,
                                     capture=capture, monitor=monitor, timeout=timeout,
-                                    signalwait=signalwait, ratelimit=ratelimit)
+                                    signalwait=signalwait, ratelimit=ratelimit, destination=destination)
 
     def run_with_exceptions(self: TaskThread) -> None:
         """Run machine."""
@@ -1272,6 +1331,8 @@ class ClientThread(Thread):
 
         capture (bool, optional):
             Isolate task <stdout> and <stderr> in discrete files (default: False).
+            With `task.output` configured, these files (and the `monitor` file) are
+            stored there when the task ends, and the task records where they went.
 
         monitor (bool, optional):
             Track CPU cores and memory usage of each task (default: False).
@@ -1359,6 +1420,8 @@ class ClientThread(Thread):
                  zone: Optional[str] = None) -> None:
         """Initialize queue manager and child threads."""
         super().__init__(name='hypershell-client')
+        # A destination that cannot be used refuses the client here, before it connects.
+        destination = output_io.configured_destination() if (capture or monitor) else None
         advertised, bundlesize = bundlesize, bundlesize or DEFAULT_BUNDLESIZE
         set_resources(cores, memory)
         if num_threads == 0:
@@ -1384,7 +1447,7 @@ class ClientThread(Thread):
                                      inbound=self.inbound, outbound=self.outbound,
                                      redirect_output=redirect_output, redirect_errors=redirect_errors,
                                      template=template, capture=capture, monitor=monitor, timeout=task_timeout,
-                                     signalwait=task_signalwait, ratelimit=ratelimit)
+                                     signalwait=task_signalwait, ratelimit=ratelimit, destination=destination)
                           for count in range(num_threads)]
 
     def run_with_exceptions(self: ClientThread) -> None:
@@ -1513,6 +1576,8 @@ def run_client(num_threads: int = DEFAULT_NUM_THREADS,
 
         capture (bool, optional):
             Isolate task <stdout> and <stderr> in discrete files (default: False).
+            With `task.output` configured, these files (and the `monitor` file) are
+            stored there when the task ends, and the task records where they went.
 
         monitor (bool, optional):
             Track CPU cores and memory usage of each task (default: False).

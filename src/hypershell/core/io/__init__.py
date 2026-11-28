@@ -24,12 +24,16 @@ import re
 import builtins
 from abc import ABC, abstractmethod
 
+# External libs
+from cmdkit.config import Configuration, ConfigurationError
+
 # Internal libs
 from hypershell.core.platform import default_path
+from hypershell.core.config import config, blame, PARAM_UNSET
 
 # Public interface
 __all__ = ['Destination', 'UnknownScheme', 'register', 'scheme_of', 'backend_for', 'schemes',
-           'put', 'open', 'exists', 'delete', 'check_template',
+           'put', 'open', 'exists', 'delete', 'check_template', 'configured_destination',
            'shard', 'spool_root', 'spool_path', 'open_spool', 'SHARD_WIDTH']
 
 
@@ -147,6 +151,26 @@ def check_template(template: Optional[str]) -> Optional[str]:
                          f'or "/": {template!r}')
     backend_for(template).check(template)
     return template
+
+
+def configured_destination(base: Optional[Configuration] = None) -> Optional[str]:
+    """
+    The `task.output` destination template, checked (None when it is unset or empty).
+
+    A template that names no registered scheme, or that its backend refuses, raises
+    `ConfigurationError` naming where the value came from, so a command stops before it starts
+    (exit status 3). A backend's own RuntimeError (a missing optional dependency) is raised as it is.
+    """
+    base = config if base is None else base
+    value = base.task.get('output', PARAM_UNSET)
+    if value is None or value == '' or value == PARAM_UNSET:
+        return None
+    try:
+        return check_template(str(value))
+    except (ValueError, UnknownScheme) as error:
+        source = blame(base, 'task', 'output')
+        origin = f' ({source})' if source else ''
+        raise ConfigurationError(f'Bad task.output destination{origin}: {error}') from error
 
 
 def shard(task_id: str) -> Tuple[str, str]:

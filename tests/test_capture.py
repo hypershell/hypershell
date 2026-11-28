@@ -178,3 +178,198 @@ def test_run_prints_captured_bytes(temp_site: Path) -> None:
     assert runner.returncode == exit_status.success, stderr
     assert stdout == b'\xff\x00run-out\n'
     assert stderr == b'\xferun-err\n'
+
+
+def new_executor(destination: str | None, slot_count: int = 1, **options) -> object:
+    """A task executor (not started) with its queues."""
+    from queue import Queue
+    from hypershell.client import TaskExecutor
+    return TaskExecutor(id=1, inbound=Queue(), outbound=Queue(), slot_count=slot_count,
+                        destination=destination, **options)
+
+
+def new_task(args: str = 'echo hello', **fields) -> object:
+    """A task as a client receives it."""
+    from hypershell.data.model import Task
+    task = Task.new(args=args)
+    for name, value in fields.items():
+        setattr(task, name, value)
+    return task
+
+
+@mark.unit
+def test_destination_expansion() -> None:
+    """The destination expands per task, with the task's fields and the executor slot as named fields."""
+    from hypershell.client import TaskState
+    executor = new_executor('/out/{group}/{attempt}/{client_host}/{slot}-{slot_count}/{id}/{/}/{= x =}',
+                            slot_count=3)
+    executor.task = new_task('data/file.txt', group=7, attempt=2)
+    assert executor.create_task() is TaskState.START_TASK
+    host, task_id = executor.task.client_host, executor.task.id
+    assert executor.destination == f'/out/7/2/{host}/0-3/{task_id}/file.txt/data/file.txt'
+
+
+@mark.unit
+@mark.parametrize('destination', ['/out/{nope}/', '{= "ftp://out/" =}', '{= "" =}', '{= "relative/out" =}',
+                                  'file://{= "node7" =}/out'])
+def test_destination_expansion_failure_keeps_spool(destination: str, caplog: pytest.LogCaptureFixture) -> None:
+    """A destination that fails to expand, or no longer names a usable place, leaves the task to run with its
+    output in the spool."""
+    import logging
+    from hypershell.client import TaskState
+    caplog.set_level(logging.ERROR, logger='hypershell')
+    executor = new_executor(destination)
+    executor.task = new_task()
+    assert executor.create_task() is TaskState.START_TASK
+    assert executor.destination is None
+    assert executor.task.exit_status is None
+    assert any('Output destination expansion failed' in record.getMessage() for record in caplog.records)
+
+
+def spool_files(task: object, root: Path, columns: Tuple[str, ...] = ('outpath', 'errpath', 'csvpath')) -> Dict[str, Path]:
+    """Write a spool file for each of `columns` and record it on `task`; returns them by column."""
+    paths = {}
+    for column, ext in [('outpath', 'out'), ('errpath', 'err'), ('csvpath', 'csv')]:
+        if column in columns:
+            paths[column] = Path(output_io.spool_path(task.id, ext, root=str(root)))
+            with output_io.open_spool(str(paths[column]), mode='wb') as stream:
+                stream.write(f'{ext}\n'.encode() + b'\xff')
+            setattr(task, column, str(paths[column]))
+    return paths
+
+
+@mark.unit
+def test_put_output(tmp_path: Path) -> None:
+    """Each spooled file is stored at the destination and the task records where; the spool stays."""
+    from hypershell.client import TaskState
+    executor = new_executor(None)
+    task = new_task(exit_status=0)
+    spools = spool_files(task, tmp_path / 'spool', columns=('outpath', 'errpath'))
+    executor.task, executor.destination = task, f'file://{tmp_path}/out'
+    assert executor.put_output() is TaskState.WAIT_RATE
+    shard = output_io.shard(task.id)
+    assert task.outpath == str(tmp_path.joinpath('out', *shard, f'{task.id}.out'))
+    assert task.errpath == str(tmp_path.joinpath('out', *shard, f'{task.id}.err'))
+    assert task.csvpath is None
+    assert Path(task.outpath).read_bytes() == b'out\n\xff'
+    assert all(path.exists() for path in spools.values())
+    assert task.exit_status == 0
+
+
+@mark.unit
+def test_put_output_failure_keeps_spool(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A file that cannot be stored keeps its spool path on the task, and the exit status is the task's own."""
+    import logging
+    from hypershell.client import TaskState
+    caplog.set_level(logging.ERROR, logger='hypershell')
+    blocked = tmp_path / 'blocked'
+    blocked.write_text('a file, not a directory')
+    executor = new_executor(None)
+    task = new_task(exit_status=3)
+    spools = spool_files(task, tmp_path / 'spool')
+    executor.task, executor.destination = task, str(blocked)
+    assert executor.put_output() is TaskState.WAIT_RATE
+    assert {column: getattr(task, column) for column in spools} == {column: str(path) for column, path in spools.items()}
+    assert task.exit_status == 3
+    failures = [record.getMessage() for record in caplog.records if 'Output push failed' in record.getMessage()]
+    assert len(failures) == 3 and all(str(blocked) in message for message in failures)
+
+
+def run_executor(tasks: List[object], **options) -> List[object]:
+    """Run one executor thread over `tasks` to completion; return the tasks it put out."""
+    from queue import Queue
+    from hypershell.client import TaskThread
+    inbound, outbound = Queue(), Queue()
+    for task in tasks:
+        inbound.put(task)
+    inbound.put(None)
+    thread = TaskThread(id=1, inbound=inbound, outbound=outbound, **options)
+    thread.start()
+    thread.join(timeout=60)
+    assert not thread.is_alive()
+    return [outbound.get_nowait() for _ in range(outbound.qsize())]
+
+
+@mark.unit
+def test_executor_pushes_after_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An executor with a destination runs each task, then stores its files there; early-exit tasks are not pushed."""
+    from datetime import datetime
+    from cmdkit.config import Namespace
+    from hypershell.data.model import TASK_RESOURCE_ERROR
+    monkeypatch.setattr(output_io, 'default_path', Namespace({**output_io.default_path, 'lib': str(tmp_path / 'lib')}))
+    now = datetime.now().astimezone()
+    tasks = [new_task("printf '\\377one'; exit 4", submit_time=now), new_task('echo never', submit_time=now, cores=10**6)]
+    done = run_executor(tasks, capture=True, monitor=True, destination=f'{tmp_path}/out/{{attempt}}')
+    assert [task.exit_status for task in done] == [4, TASK_RESOURCE_ERROR]
+    ran, refused = done
+    for column, ext in [('outpath', 'out'), ('errpath', 'err'), ('csvpath', 'csv')]:
+        assert getattr(ran, column) == str(tmp_path.joinpath('out', '1', *output_io.shard(ran.id), f'{ran.id}.{ext}'))
+        assert Path(output_io.spool_path(ran.id, ext)).exists()  # The spool is kept
+        assert getattr(refused, column) is None
+    assert Path(ran.outpath).read_bytes() == b'\xffone'
+
+
+def configured_run(temp_site: Path, output: str, *options: str, tasks: List[str] = None) -> List[Dict[str, object]]:
+    """Run `hs cluster --capture --monitor` with `task.output` given by its variable; returns the rows."""
+    taskfile = create_taskfile(temp_site, tasks or list(TASKS))
+    env = {**os.environ, 'HYPERSHELL_TASK_OUTPUT': output}
+    proc = run(['hs', 'cluster', str(taskfile), '-N2', '--capture', '--monitor', *options],
+               stdout=PIPE, stderr=PIPE, env=env, timeout=120)
+    assert proc.returncode == exit_status.success, proc.stderr.decode()
+    return list_rows()
+
+
+@mark.integration
+def test_output_to_file_destination(temp_site: Path) -> None:
+    """With `task.output` a `file://` template, each task's files are stored sharded under its expansion, the row
+    holds those paths, the spool is kept, and `hs info` reads the stored copies byte for byte."""
+    out = Path(temp_site) / 'out'
+    rows = configured_run(temp_site, f'file://{out}/{{group}}/')
+    spool = site_lib(temp_site) / 'task'
+    for row in rows:
+        n = TASKS[row['args']]
+        for column, ext in [('outpath', 'out'), ('errpath', 'err'), ('csvpath', 'csv')]:
+            assert row[column] == str(out.joinpath('0', *output_io.shard(row['id']), f'{row["id"]}.{ext}'))
+            assert spool.joinpath(*output_io.shard(row['id']), f'{row["id"]}.{ext}').is_file()
+        assert raw(['hs', 'info', row['id'], '--stdout']) == (exit_status.success, out_bytes(n), b'')
+        assert raw(['hs', 'info', row['id'], '--stderr']) == (exit_status.success, b'', err_bytes(n))
+        spool.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out').unlink()  # Read from the copy alone
+        assert raw(['hs', 'info', row['id'], '--stdout']) == (exit_status.success, out_bytes(n), b'')
+
+
+@mark.integration
+def test_output_to_spool_is_identity(temp_site: Path) -> None:
+    """A destination that is the spool itself stores nothing more: each row holds its spool path."""
+    spool = site_lib(temp_site) / 'task'
+    for row in configured_run(temp_site, str(spool)):
+        assert row['outpath'] == str(spool.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out'))
+    assert len([path for path in spool.rglob('*') if path.is_file()]) == 3 * len(TASKS)
+
+
+@mark.integration
+def test_output_expansion_failure_keeps_spool(temp_site: Path) -> None:
+    """A destination that fails to expand for a task leaves that task's spool path on its row; the task succeeds."""
+    rows = configured_run(temp_site, f'file://{temp_site}/out/{{nope}}/')
+    spool = site_lib(temp_site) / 'task'
+    for row in rows:
+        assert row['exit_status'] == 0
+        assert row['outpath'] == str(spool.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out'))
+    assert not (Path(temp_site) / 'out').exists()
+
+
+@mark.integration
+@mark.parametrize('value', ['ftp://nowhere/', 'relative/out', 'file://node7/out'])
+def test_bad_destination_refused(temp_site: Path, value: str) -> None:
+    """A destination that cannot be used stops `hs cluster` and `hs client` before any task is submitted or run."""
+    env = {**os.environ, 'HYPERSHELL_TASK_OUTPUT': value}
+    taskfile = create_taskfile(temp_site, ['echo never'])
+    for argv in (['hs', 'cluster', str(taskfile), '--capture'], ['hs', 'cluster', str(taskfile), '--monitor'],
+                 ['hs', 'cluster', str(taskfile), '--capture', '--launcher', 'srun'],
+                 ['hs', 'client', '--capture', '-T', '1', '--no-tls']):
+        proc = run(argv, stdout=PIPE, stderr=PIPE, env=env, timeout=60)
+        assert proc.returncode == exit_status.bad_config, proc.stderr.decode()
+        assert b'Bad task.output destination (from: HYPERSHELL_TASK_OUTPUT)' in proc.stderr
+        assert b'Traceback' not in proc.stderr
+    assert main(['hs', 'list', '--count'])[1] == '0'  # Refused before submitting
+    rc, stdout, stderr = main(['hs', 'cluster', str(taskfile)])  # Not capturing: the destination is never read
+    assert rc == exit_status.success and stdout == 'never', stderr

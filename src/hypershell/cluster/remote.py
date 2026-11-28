@@ -198,6 +198,10 @@ class RemoteCluster(Thread):
         monitor (bool, optional):
             Track CPU cores and memory usage of each task (default: False).
 
+        output (str, optional):
+            Output destination template (`task.output`) handed to the launched clients by
+            environment when they capture (default: none, the clients' own configuration).
+
         client_timeout (int, optional):
             Timeout in seconds before disconnecting from server.
             By default, the client waits for server tor request disconnect.
@@ -281,7 +285,8 @@ class RemoteCluster(Thread):
                  tls: Optional[TLSConfig] = None,
                  zone: Optional[str] = None,
                  advertise: Optional[str] = None,
-                 evict_after: int = DEFAULT_EVICT) -> None:
+                 evict_after: int = DEFAULT_EVICT,
+                 output: Optional[str] = None) -> None:
         """Initialize server and client threads with external launcher."""
         auth = secrets.token_hex(64)
         # In JSON mode the template is expanded submit-side by the server; remote clients
@@ -320,7 +325,8 @@ class RemoteCluster(Thread):
                                     capture=capture, monitor=monitor,
                                     client_cores=client_cores, client_memory=client_memory,
                                     client_timeout=client_timeout, task_timeout=task_timeout,
-                                    ratelimit=ratelimit, tls_enabled=tls is not None, zone=zone)
+                                    ratelimit=ratelimit, tls_enabled=tls is not None, zone=zone,
+                                    output=output if (capture or monitor) else None)
         super().__init__(name='hypershell-cluster')
 
     @property
@@ -863,6 +869,10 @@ class AutoScalingCluster(Thread):
         monitor (bool, optional):
             Track CPU cores and memory usage of each task (default: False).
 
+        output (str, optional):
+            Output destination template (`task.output`) handed to the launched clients by
+            environment when they capture (default: none, the clients' own configuration).
+
         client_timeout (int, optional):
             Timeout in seconds before disconnecting from server.
             By default, the client waits for server tor request disconnect.
@@ -995,6 +1005,7 @@ class AutoScalingCluster(Thread):
                  discover_zones: bool = True,
                  advertise: Optional[str] = None,
                  failed_launches: int = DEFAULT_AUTOSCALE_FAILED_LAUNCHES,
+                 output: Optional[str] = None,
                  ) -> None:
         """Initialize server and autoscaler."""
         max_retries = configured_retries() if max_retries is None else max_retries
@@ -1032,7 +1043,8 @@ class AutoScalingCluster(Thread):
                         task_signalwait=task_signalwait, capture=capture, monitor=monitor,
                         client_cores=client_cores, client_memory=client_memory,
                         client_timeout=client_timeout, task_timeout=task_timeout,
-                        ratelimit=ratelimit, tls_enabled=tls is not None)
+                        ratelimit=ratelimit, tls_enabled=tls is not None,
+                        output=output if (capture or monitor) else None)
         own = ZoneRef.from_name(zone)
         # The own zone keeps the cluster's --zone as given (none for the default zone); any other is named.
         launch_for = None if not discover_zones else (

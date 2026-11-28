@@ -18,7 +18,7 @@ from collections import Counter
 # External libs
 import pytest
 from pytest import mark, fixture
-from cmdkit.config import Namespace
+from cmdkit.config import Namespace, Configuration
 
 # Internal libs
 from hypershell.core import io as output_io
@@ -311,3 +311,32 @@ def test_check_template_unset(template: Optional[str]) -> None:
 def test_check_template_refuses(template: str, error: type, message: str) -> None:
     with pytest.raises(error, match=message):
         output_io.check_template(template)
+
+
+def output_config(value: object = None) -> Configuration:
+    """Configuration whose `task.output` comes from the environment, as `HYPERSHELL_TASK_OUTPUT` gives it."""
+    env = {} if value is None else {'task': {'output': value}}
+    return Configuration(default={'task': {'output': '<none>'}}, env=env)
+
+
+@mark.unit
+def test_configured_destination() -> None:
+    """`task.output` unset or empty is no destination; a usable one is returned as written."""
+    assert output_io.configured_destination(output_config()) is None
+    assert output_io.configured_destination(output_config('')) is None
+    assert output_io.configured_destination(output_config('/scratch/{group}/')) == '/scratch/{group}/'
+    assert output_io.configured_destination(output_config('file:///scratch')) == 'file:///scratch'
+
+
+@mark.unit
+@mark.parametrize('value, message', [
+    ('ftp://nope/', 'No backend for scheme "ftp://"'),
+    ('scratch/out', 'must begin with a scheme'),
+    ('file://node7/out', 'must be on this host'),
+    (42, 'must begin with a scheme'),
+])
+def test_configured_destination_refused(value: object, message: str) -> None:
+    """A destination that cannot be used is a configuration error naming where it came from."""
+    from cmdkit.config import ConfigurationError
+    with pytest.raises(ConfigurationError, match=rf'^Bad task.output destination \(from: HYPERSHELL_TASK_OUTPUT\): .*{message}'):
+        output_io.configured_destination(output_config(value))

@@ -6,8 +6,8 @@ appetite: big
 status: in_progress
 branch: feature/task-output-storage
 base: develop
-current_phase: P2
-last_updated: '2026-11-27'
+current_phase: P3
+last_updated: '2026-11-28'
 phases:
 - id: P1
   name: 'core.io with file:// end to end: sharded spool, row-locator retrieval, binary-safe'
@@ -27,7 +27,7 @@ phases:
 - id: P2
   name: 'task.output destination: per-task template, PUT_OUTPUT push, start-time refusal,
     launch handover'
-  status: pending
+  status: done
   satisfies:
   - R1
   - R2
@@ -210,33 +210,41 @@ spool is the output (PLAN D5).
 destination through `core.io.put`, the row records the locator, a bad template stops the command
 at start, and launched clients receive the destination by environment (PLAN D1, D2, D9, D10).
 
-- [ ] Config: `[task] 'output': PARAM_UNSET` (`core/config.py`); `KEYS['task.output'] = T`,
+- [x] Config: `[task] 'output': PARAM_UNSET` (`core/config.py`); `KEYS['task.output'] = T`,
       `EMPTY_UNSET` (`core/config_schema.py`); reference entry `.output` under `[task]` in
       `docs/_include/config_param_ref.rst` (`versionadded:: 2.10.0`) — same commit (§10).
-- [ ] `core.io.check_template(value)`: unset/empty → None; must start with a registered scheme or
+- [x] `core.io.check_template(value)`: unset/empty → None; must start with a registered scheme or
       `/`; backend `check` (malformed root; `file://host` other than `localhost` refused);
       `ConfigurationError` naming the source by `blame` (exit 3).
-- [ ] `client.py`: `TaskState.PUT_OUTPUT` (next free value, `actions` entry); `TaskExecutor`/
+- [x] `client.py`: `TaskState.PUT_OUTPUT` (next free value, `actions` entry); `TaskExecutor`/
       `TaskThread` take `destination`; `create_task` expands it after the resource check with
       `{id, attempt, group, client_host, slot, slot_count}` (failure or unregistered scheme → ERROR,
       spool kept, never `TASK_TEMPLATE_ERROR`); `wait_task` exit branch → `PUT_OUTPUT` when set;
       `put_output` per column: locator on success, spool path kept and `exit_status` untouched on
       any exception (ERROR names task, destination, cause); `ClientThread.__init__` resolves the
       template only when capturing.
-- [ ] `cluster/launch.py` `client_launch(..., output=None)`: `HYPERSHELL_TASK_OUTPUT` in the launch
+- [x] `cluster/launch.py` `client_launch(..., output=None)`: `HYPERSHELL_TASK_OUTPUT` in the launch
       env, in the Open MPI forward list or the `-x` beside a user's, and one ssh export word whatever
       `--env` says; `RemoteCluster`/`AutoScalingCluster`/`SSHCluster`/`LocalCluster` take `output=`;
       `ClusterApp.check_arguments` resolves `config.task.output` once when capturing and passes it.
       Existing env-pinning tests `delenv` the variable; new tests assert the handover per mode and
       that the option floor test is unchanged.
-- [ ] Tests: `tests/test_io.py` (template checks), `tests/test_capture.py` (`task.output =
+- [x] Tests: `tests/test_io.py` (template checks), `tests/test_capture.py` (`task.output =
       file://<tmp>/out/{group}/` → sharded copies, row holds the destination path, spool kept;
       expansion failure keeps the spool path; unknown scheme exits 3 before any task runs),
       `tests/test_cluster_launch.py`.
-- [ ] Drive mode `destination`.
-- [ ] Docs: `docs/config.rst` "Captured Output" section begins (key, template fields, `file://`,
+- [x] Drive mode `destination`.
+- [x] Docs: `docs/config.rst` "Captured Output" section begins (key, template fields, `file://`,
       sharding, `--capture`/`--monitor` still the switch, `-o`/`-e` unaffected); help snippets need no
       change (no option changed).
+- *As built (amendment):* the start-time refusal is `core.io.configured_destination()` (reads
+  `task.output`, wraps `check_template`'s `ValueError`/`UnknownScheme` in `ConfigurationError` named
+  by `blame`; a backend's own `RuntimeError` passes as it is); `check_template` stays the pure check
+  and also vets each expanded destination in `create_task` (an empty expansion is refused too).
+  `LocalCluster` takes no `output=`: its clients run in-process and `ClientThread` resolves the key
+  itself, so only the launching clusters (`RemoteCluster`, `AutoScalingCluster`, `SSHCluster`) take
+  it, and pass it on only when `capture or monitor`. `ompi_env_list(*extra)` names the destination
+  after the key; with a user `-x`, a second `-x HYPERSHELL_TASK_OUTPUT` follows the key's.
 - **Verify:** `uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_table.py tests/test_env_config.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh" destination`.
 - **Touches:** `src/hypershell/core/{config,config_schema}.py`, `src/hypershell/core/io/`,
   `src/hypershell/client.py`, `src/hypershell/cluster/{__init__,launch,local,remote,ssh}.py`,

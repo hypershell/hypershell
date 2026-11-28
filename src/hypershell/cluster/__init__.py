@@ -26,6 +26,7 @@ from hypershell.core.tls import (TLSConfig, TLSError, DEFAULT_HANDSHAKE, handsha
 from hypershell.core.types import parse_period, ranged
 from hypershell.core.logging import Logger
 from hypershell.core.template import DEFAULT_TEMPLATE
+from hypershell.core import io as output_io
 from hypershell.core.exceptions import get_shared_exception_mapping, ReadingMixin, reading
 from hypershell.data import initdb, checkdb, DATABASE_DIALECT, DATABASE_ENABLED
 from hypershell.data.model import Task, Source, Zone, STDIN_SOURCE_ID, DEFAULT_TASK_GROUP, DEFAULT_ZONE_NAME, zone_name
@@ -289,6 +290,9 @@ class ClusterApp(ReadingMixin, Application):
     # Seconds from `server.evict` (any duration form), read when the arguments are checked.
     evict_after: int | float = DEFAULT_EVICT
 
+    # Output destination (`task.output`) for launched clients, checked with the arguments when capturing.
+    output: Optional[str] = None
+
     exceptions = {
         **get_shared_exception_mapping(__name__)
     }
@@ -319,13 +323,14 @@ class ClusterApp(ReadingMixin, Application):
         """Run remote cluster with custom launcher."""
         bind = self.host if self.host not in ('0.0.0.0', 'localhost') else '0.0.0.0'
         run_cluster(**options,  launcher=self.launch_mode, remote_exe=self.remote_exe, bind=(bind, self.port),
-                    advertise=self.advertise_host)
+                    advertise=self.advertise_host, output=self.output)
 
     def run_mpi(self: ClusterApp, **options) -> None:
         """Run remote cluster with 'mpirun'."""
         bind = self.host if self.host not in ('0.0.0.0', 'localhost') else '0.0.0.0'
         run_cluster(**options, launcher='mpirun',
-                    remote_exe=self.remote_exe, bind=(bind, self.port), advertise=self.advertise_host)
+                    remote_exe=self.remote_exe, bind=(bind, self.port), advertise=self.advertise_host,
+                    output=self.output)
 
     def run_ssh(self: ClusterApp, **options) -> None:
         """Run remote cluster with SSH."""
@@ -336,7 +341,7 @@ class ClusterApp(ReadingMixin, Application):
         bind = self.host if self.host not in ('0.0.0.0', 'localhost') else '0.0.0.0'
         run_ssh(**options, launcher='ssh', launcher_args=shlex.split(self.ssh_args), nodelist=nodelist,
                 remote_exe=self.remote_exe, bind=(bind, self.port), export_env=self.export_env,
-                advertise=self.advertise_host)
+                advertise=self.advertise_host, output=self.output)
 
     def run_autoscaling(self: ClusterApp, **options) -> None:
         """Run remote cluster with custom launcher and autoscaling."""
@@ -346,7 +351,7 @@ class ClusterApp(ReadingMixin, Application):
                     period=self.autoscaling_period, init_size=self.autoscaling_initial,
                     min_size=self.autoscaling_minimum, max_size=self.autoscaling_maximum,
                     remote_exe=self.remote_exe, bind=(bind, self.port), advertise=self.advertise_host,
-                    failed_launches=self.failed_launches)
+                    failed_launches=self.failed_launches, output=self.output)
 
     @cached_property
     def failed_launches(self: ClusterApp) -> int:
@@ -420,6 +425,8 @@ class ClusterApp(ReadingMixin, Application):
             raise ArgumentError('Cannot specify -c/--capture with -o/--output')
         if self.capture and self.errors_path:
             raise ArgumentError('Cannot specify -c/--capture with -e/--error')
+        if self.capture or self.monitor:
+            self.output = output_io.configured_destination()  # Refused here, before any task is submitted
         if self.in_memory and self.forever_mode:
             raise ArgumentError('Using --forever with --no-db is invalid')
         if self.in_memory and self.restart_mode:

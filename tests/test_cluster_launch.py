@@ -43,8 +43,8 @@ from tests import create_taskfile_echo
 from hypershell import client as client_module
 from hypershell.client import DEFAULT_AUTH, task_env
 from hypershell.core.config import is_key_variable
-from hypershell.cluster.launch import AUTH_ENV, OMPI_ENV_LIST, ZONE_ENV, ClientLaunch, client_launch
-from hypershell.cluster.remote import AutoScaler, AutoScalingCluster
+from hypershell.cluster.launch import AUTH_ENV, OMPI_ENV_LIST, ZONE_ENV, OUTPUT_ENV, ClientLaunch, client_launch
+from hypershell.cluster.remote import AutoScaler, AutoScalingCluster, RemoteCluster
 from hypershell.cluster.ssh import SSHCluster, DEFAULT_REMOTE_EXE
 from hypershell.data.model import Task
 
@@ -1649,3 +1649,84 @@ def test_launched_client_without_environment_names_cause_under_tls(stand_ins: St
     named = 'the launcher most likely did not pass the environment to the client' in run.stderr
     assert named == hint, run.stderr[-4000:]
     assert ('neither its key nor the TLS settings' in run.stderr) == hint
+
+
+OUTPUT_TEMPLATE: Final[str] = "file:///scratch/run/{group}/it's here/"
+"""An output destination template with braces, a space and a quote, as a launch hands it over."""
+
+
+@mark.parametrize('ssh_host, expose_zone', [pytest.param(None, False, id='launcher'),
+                                             pytest.param(None, True, id='launcher-zone'),
+                                             pytest.param('node-7', False, id='ssh')])
+@mark.parametrize('options', LAUNCH_OPTIONS)
+def test_output_handover_adds_no_client_option(options: Dict[str, Any], ssh_host: Optional[str],
+                                               expose_zone: bool) -> None:
+    """The output destination never reaches the client as an option: the client words are those of a
+    launch without it, in every mode (the option floor holds)."""
+    params = {**LAUNCH_BASE, **options}
+    remote_exe, address = params.pop('remote_exe'), params.pop('address')
+    plain = client_launch(remote_exe, address, 'k' * 32, ssh_host=ssh_host, expose_zone=expose_zone, **params)
+    given = client_launch(remote_exe, address, 'k' * 32, ssh_host=ssh_host, expose_zone=expose_zone,
+                          output=OUTPUT_TEMPLATE, **params)
+    assert (emitted_client_options(given, remote_exe, ssh_host)
+            == emitted_client_options(plain, remote_exe, ssh_host))
+
+
+@mark.parametrize('launcher', [pytest.param(['srun'], id='srun'), pytest.param(['srun', 'mpirun'], id='srun-mpirun')])
+def test_output_handover_by_environment(monkeypatch: MonkeyPatch, launcher: List[str]) -> None:
+    """A launcher mode hands the destination over in the launched environment, beside the key."""
+    monkeypatch.delenv(OMPI_ENV_LIST, raising=False)
+    key = 'k' * 32
+    launch = client_launch('hs', ('localhost', 50001), key, launcher=launcher, num_threads=1, bundlesize=1,
+                           bundlewait=5, template='{}', delay_start=0, task_signalwait=10, output=OUTPUT_TEMPLATE)
+    assert launch.env == {AUTH_ENV: key, OUTPUT_ENV: OUTPUT_TEMPLATE}
+    assert OUTPUT_TEMPLATE not in launch.argv
+
+
+def test_output_handover_forwarded_by_open_mpi(monkeypatch: MonkeyPatch) -> None:
+    """Open MPI is asked to forward the destination by name beside the key, in either form."""
+    monkeypatch.setenv(OMPI_ENV_LIST, 'LD_LIBRARY_PATH')
+    launch = client_launch('hs', ('localhost', 50001), 'k' * 32, launcher=['mpirun', '-np', '2'], num_threads=1,
+                           bundlesize=1, bundlewait=5, template='{}', delay_start=0, task_signalwait=10,
+                           output=OUTPUT_TEMPLATE)
+    assert launch.env[OMPI_ENV_LIST] == f'LD_LIBRARY_PATH;{AUTH_ENV};{OUTPUT_ENV}'
+    assert launch.env[OUTPUT_ENV] == OUTPUT_TEMPLATE
+    monkeypatch.delenv(OMPI_ENV_LIST)
+    launch = client_launch('hs', ('localhost', 50001), 'k' * 32, launcher=['mpirun', '-x', 'LD_LIBRARY_PATH'],
+                           num_threads=1, bundlesize=1, bundlewait=5, template='{}', delay_start=0,
+                           task_signalwait=10, output=OUTPUT_TEMPLATE)
+    assert OMPI_ENV_LIST not in launch.env
+    assert launch.argv[:launch.argv.index('hs')] == ['mpirun', '-x', 'LD_LIBRARY_PATH', '-x', AUTH_ENV,
+                                                     '-x', OUTPUT_ENV]
+
+
+def test_output_handover_over_ssh() -> None:
+    """An SSH launch exports the destination as one word, in place of any value its exports hold for it."""
+    params = {**SSH_LAUNCH_BASE}
+    remote_exe, address = params.pop('remote_exe'), params.pop('address')
+    for exports in ({}, {OUTPUT_ENV: 'file:///stale/', 'HYPERSHELL_SITE': '/site'}):
+        launch = client_launch(remote_exe, address, 'k' * 32, ssh_host='node-7', ssh_exports=exports,
+                               output=OUTPUT_TEMPLATE, **params)
+        _, after, _, _ = split_ssh_launch(launch.argv, 'node-7')
+        words = [word for word in after[:-2] if word.startswith(f'{OUTPUT_ENV}=')]
+        assert words == [f'{OUTPUT_ENV}={shlex.quote(OUTPUT_TEMPLATE)}']
+        assert shlex.split(words[0]) == [f'{OUTPUT_ENV}={OUTPUT_TEMPLATE}']
+        assert launch.env == {}
+
+
+def test_output_handover_by_every_cluster_only_when_capturing() -> None:
+    """Every launching cluster hands its destination over when its clients capture or monitor, and only then."""
+    port = int(os.environ['HYPERSHELL_SERVER_PORT'])
+    base = dict(bind=(LOOPBACK, port), tls=None, output=OUTPUT_TEMPLATE)
+    for switches, handed in [({}, False), ({'capture': True}, True), ({'monitor': True}, True)]:
+        remote = RemoteCluster(launcher='srun', in_memory=True, **base, **switches)
+        assert (OUTPUT_ENV in remote.launch.env) is handed
+        scaling = AutoScalingCluster(launcher='srun', **base, **switches)
+        assert (OUTPUT_ENV in scaling.launch.env) is handed
+        assert scaling.autoscaler.machine.launch is scaling.launch
+        ssh = SSHCluster(nodelist=SSH_HOSTS, **base, **switches)
+        for launch in ssh.launches:
+            assert any(word.startswith(f'{OUTPUT_ENV}=') for word in launch.argv) is handed
+    for cluster in (RemoteCluster(launcher='srun', in_memory=True, capture=True, bind=(LOOPBACK, port), tls=None),
+                    AutoScalingCluster(launcher='srun', capture=True, bind=(LOOPBACK, port), tls=None)):
+        assert OUTPUT_ENV not in cluster.launch.env

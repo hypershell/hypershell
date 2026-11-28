@@ -99,7 +99,7 @@ KEYS: Final[Dict[str, Kind]] = {
     # [submit]
     'submit.bundlesize': I, 'submit.bundlewait': D,
     # [task]
-    'task.cwd': T, 'task.cores': I, 'task.memory': S, 'task.timeout': D, 'task.signalwait': D,
+    'task.cwd': T, 'task.cores': I, 'task.memory': S, 'task.timeout': D, 'task.signalwait': D, 'task.output': T,
     # [ssh]
     'ssh.config': T, 'ssh.args': T,
     'ssh.nodelist': T,  # One host list in place of the table of groups.
@@ -164,7 +164,7 @@ EMPTY_UNSET: Final[Tuple[str, ...]] = (
     'database.user', 'database.password',
     'server.bind', 'server.advertise', 'server.tls.cert', 'server.tls.key', 'server.tls.cafile',
     'server.tls.fingerprint', 'server.tls.ciphers', 'server.tls.servername',
-    'task.cwd', 'ssh.args', 'ssh.nodelist', 'autoscale.sites',
+    'task.cwd', 'task.output', 'ssh.args', 'ssh.nodelist', 'autoscale.sites',
     'relay.database', 'relay.bind', 'relay.advertise', 'relay.zone', 'relay.site', 'relay.remote_exe',
     'relay.upstream.tls.cert', 'relay.upstream.tls.cafile', 'relay.upstream.tls.fingerprint',
 )
