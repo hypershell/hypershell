@@ -61,7 +61,6 @@ from cmdkit.config import Namespace, Configuration, ConfigurationError
 from hypershell.data.model import (Task, serialize_tasks, deserialize_tasks, zone_name,
                                    TASK_TEMPLATE_ERROR, TASK_RESOURCE_ERROR)
 from hypershell.core.heartbeat import Heartbeat, ClientState
-from hypershell.core.platform import default_path
 from hypershell.core.config import (default, config, load_task_env, SSH_GROUPS, resolve_auth, refuse_key_option,
                                     AUTH_ENV, is_key_variable, config_seconds, blame, client_host)
 from hypershell.core.config_schema import Kind, read_value
@@ -73,6 +72,7 @@ from hypershell.core.thread import Thread, join_waking
 from hypershell.core.signal import check_signal, SIGNAL_MAP, SIGUSR1, SIGUSR2, SIGINT
 from hypershell.core.logging import HOSTNAME, INSTANCE, Logger
 from hypershell.core.template import Template, DEFAULT_TEMPLATE
+from hypershell.core import io as output_io
 from hypershell.core.tls import TLSConfig, from_namespace as tls_from_namespace
 from hypershell.core.queue import (QueueClient, QueueConfig, QueueVersionError, PROTOCOL,
                                    DEFAULT_REMOTE_TIMEOUT, DEFAULT_LOCAL_TIMEOUT)
@@ -576,9 +576,10 @@ def task_env(task: Task, slot: int = 0, slot_count: int = 1) -> Dict[str, str]:
         **Namespace.from_dict(task_data).to_env().flatten(prefix='TASK'),
         **tag_data,
         'TASK_CWD': config.task.cwd,
-        'TASK_OUTPATH': os.path.join(default_path.lib, 'task', f'{task.id}.out'),
-        'TASK_ERRPATH': os.path.join(default_path.lib, 'task', f'{task.id}.err'),
-        'TASK_CSVPATH': os.path.join(default_path.lib, 'task', f'{task.id}.csv'),
+        # The task's spool files, sharded by task id (opened only when the client captures).
+        'TASK_OUTPATH': output_io.spool_path(task.id, 'out'),
+        'TASK_ERRPATH': output_io.spool_path(task.id, 'err'),
+        'TASK_CSVPATH': output_io.spool_path(task.id, 'csv'),
         # Zero-based executor slot (0..N-1) and executor count on this client. A task infers a
         # non-colliding resource slice from these (e.g. taskset/OMP/CUDA_VISIBLE_DEVICES).
         'TASK_SLOT': str(slot),
@@ -883,11 +884,11 @@ class TaskExecutor(StateMachine):
         if self.capture:
             self.task.outpath = env['TASK_OUTPATH']
             self.task.errpath = env['TASK_ERRPATH']
-            self.redirect_output = open(env['TASK_OUTPATH'], mode='w')
-            self.redirect_errors = open(env['TASK_ERRPATH'], mode='w')
+            self.redirect_output = output_io.open_spool(env['TASK_OUTPATH'])
+            self.redirect_errors = output_io.open_spool(env['TASK_ERRPATH'])
         if self.monitor:
             self.task.csvpath = env['TASK_CSVPATH']
-            self.redirect_monitor = open(env['TASK_CSVPATH'], mode='w')
+            self.redirect_monitor = output_io.open_spool(env['TASK_CSVPATH'])
             print('time,cores,memory', file=self.redirect_monitor)
         self.stop_requested = None
         self.attempted_sigint = False

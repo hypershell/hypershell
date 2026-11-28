@@ -1,75 +1,108 @@
 ---
 slug: task-output-storage
-title: "Captured output for millions of tasks: one I/O layer, destinations by URL"
+title: 'Captured output for millions of tasks: one I/O layer, destinations by URL'
 kind: feature
 appetite: big
 status: in_progress
 branch: feature/task-output-storage
 base: develop
-current_phase: P1
-last_updated: "2026-11-27"
+current_phase: P2
+last_updated: '2026-11-27'
 phases:
-  - id: P1
-    name: "core.io with file:// end to end: sharded spool, row-locator retrieval, binary-safe"
-    status: pending
-    satisfies: [R1, R3, R5, R8]
-    depends_on: []
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_client.py tests/test_task_wire.py && .agents/factory/bin/temp_site.sh sh \"$PWD/spec/task-output-storage/drive/capture_drive.sh\" file"
-  - id: P2
-    name: "task.output destination: per-task template, PUT_OUTPUT push, start-time refusal, launch handover"
-    status: pending
-    satisfies: [R1, R2]
-    depends_on: [P1]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_table.py tests/test_env_config.py && .agents/factory/bin/temp_site.sh sh \"$PWD/spec/task-output-storage/drive/capture_drive.sh\" destination"
-  - id: P3
-    name: "s3:// backend extracted from turso P5: upload, failure keeps the spool, stream back"
-    status: pending
-    satisfies: [R4, R5]
-    depends_on: [P2]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_io_s3.py tests/test_io.py tests/test_capture.py"
-  - id: P4
-    name: "Spool keeper: task.spool_keep count policy, delete only recorded and confirmed copies"
-    status: pending
-    satisfies: [R6]
-    depends_on: [P2]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_spool_keep.py tests/test_io.py tests/test_capture.py tests/test_client.py tests/test_client_return.py tests/test_bounded_table.py && .agents/factory/bin/temp_site.sh sh \"$PWD/spec/task-output-storage/drive/capture_drive.sh\" keep"
-  - id: P5
-    name: "Relay: site clients capture to the relay's destination; upstream hs info reads s3 output"
-    status: pending
-    satisfies: [R7, R2]
-    depends_on: [P3]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_relay_output.py tests/test_relay_launch.py tests/test_relay_fsm.py tests/test_cluster_launch.py"
-  - id: P6
-    name: "Docs: Captured Output page, relays, security and install; full regression"
-    status: pending
-    satisfies: [R9]
-    depends_on: [P4, P5]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run --python 3.12 --group docs sphinx-build -W --keep-going -q -E -b html docs docs/_build/html && uv run pytest -v tests/test_io.py tests/test_io_s3.py tests/test_capture.py tests/test_spool_keep.py tests/test_relay_output.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_docs.py tests/test_completions.py"
+- id: P1
+  name: 'core.io with file:// end to end: sharded spool, row-locator retrieval, binary-safe'
+  status: done
+  satisfies:
+  - R1
+  - R3
+  - R5
+  - R8
+  depends_on: []
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_client.py
+    tests/test_task_wire.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh"
+    file
+- id: P2
+  name: 'task.output destination: per-task template, PUT_OUTPUT push, start-time refusal,
+    launch handover'
+  status: pending
+  satisfies:
+  - R1
+  - R2
+  depends_on:
+  - P1
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_cluster_launch.py
+    tests/test_config_schema.py tests/test_bounded_table.py tests/test_env_config.py
+    && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh"
+    destination
+- id: P3
+  name: 's3:// backend extracted from turso P5: upload, failure keeps the spool, stream
+    back'
+  status: pending
+  satisfies:
+  - R4
+  - R5
+  depends_on:
+  - P2
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_io_s3.py tests/test_io.py tests/test_capture.py
+- id: P4
+  name: 'Spool keeper: task.spool_keep count policy, delete only recorded and confirmed
+    copies'
+  status: pending
+  satisfies:
+  - R6
+  depends_on:
+  - P2
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_spool_keep.py tests/test_io.py tests/test_capture.py
+    tests/test_client.py tests/test_client_return.py tests/test_bounded_table.py &&
+    .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh"
+    keep
+- id: P5
+  name: 'Relay: site clients capture to the relay''s destination; upstream hs info
+    reads s3 output'
+  status: pending
+  satisfies:
+  - R7
+  - R2
+  depends_on:
+  - P3
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_relay_output.py tests/test_relay_launch.py tests/test_relay_fsm.py
+    tests/test_cluster_launch.py
+- id: P6
+  name: 'Docs: Captured Output page, relays, security and install; full regression'
+  status: pending
+  satisfies:
+  - R9
+  depends_on:
+  - P4
+  - P5
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run --python 3.12 --group docs sphinx-build -W --keep-going -q -E -b
+    html docs docs/_build/html && uv run pytest -v tests/test_io.py tests/test_io_s3.py
+    tests/test_capture.py tests/test_spool_keep.py tests/test_relay_output.py tests/test_cluster_launch.py
+    tests/test_config_schema.py tests/test_bounded_docs.py tests/test_completions.py
 review:
-  last_reviewed_commit: ""
+  last_reviewed_commit: ''
   verdict: none
-  blocked_reason: ""
+  blocked_reason: ''
   cycle: 0
 ---
-
 # TECH.md — Captured output for millions of tasks: one I/O layer, destinations by URL
 
 The **context engine and finite-state machine** for building this feature. The YAML
@@ -136,33 +169,37 @@ checklists below are the work. `hs-build` executes the next actionable phase, ru
 through `core.io`, binary-safe, with 2.9 flat rows still readable. No destination key yet: the
 spool is the output (PLAN D5).
 
-- [ ] `src/hypershell/core/io/__init__.py`: `Destination` ABC (`put`, `open`, `exists`, `delete`,
+- [x] `src/hypershell/core/io/__init__.py`: `Destination` ABC (`put`, `open`, `exists`, `delete`,
       `check`), registry (`register`, `scheme_of`, `backend_for`, `UnknownScheme`), module functions
       `put`/`open`/`exists`/`delete`, `spool_path(task_id, ext, root=None)` (D4:
       `<lib>/task/<id[-4:-2]>/<id[-2:]>/<id>.<ext>`), `open_spool(path)` (parents with `exist_ok`).
-- [ ] `src/hypershell/core/io/file.py`: `FileDestination` — `put` (D11; identity when the target is
+- [x] `src/hypershell/core/io/file.py`: `FileDestination` — `put` (D11; identity when the target is
       the spool), `open` (D12: path here → reader's flat `<lib>/task/<id>.<ext>` → SFTP stream from
       `host` via `core.remote.SSHConnection` `sftp.open(path, 'rb')`, no copy kept; `file://` and
       `file://localhost` URLs percent-decoded; `file://host/…` straight to SFTP), `exists`, `delete`.
       Add the small `SSHConnection.open_file(path)` helper in `core/remote.py` if needed.
-- [ ] `client.py`: `task_env()` names spool paths through `core.io.spool_path`; `start_task()` opens
+- [x] `client.py`: `task_env()` names spool paths through `core.io.spool_path`; `start_task()` opens
       them through `core.io.open_spool` (no `open()`/`os.path` for output left in `TaskExecutor`).
-- [ ] `task.py`: `TaskInfoApp.print_file` streams `core.io.open(locator, host=client_host)` to
+- [x] `task.py`: `TaskInfoApp.print_file` streams `core.io.open(locator, host=client_host)` to
       `stream.buffer` (text-stream fallback decodes with `errors='replace'`); drop `remote_files`,
       `copy_remote_files` and the recomputed path properties; one-line errors for `UnknownScheme`,
       `FileNotFoundError`, paramiko `SSHException` (`runtime_error`). `hs run`/`hs wait` unchanged
       callers.
-- [ ] Tests: `tests/test_io.py` (unit: scheme parsing, shard layout and fan-out bound, file put/
+- [x] Tests: `tests/test_io.py` (unit: scheme parsing, shard layout and fan-out bound, file put/
       identity/atomic replace, open order with SFTP stubbed, exists/delete); `tests/test_capture.py`
       (integration: `hsx --capture` → sharded files; `hs info --stdout/--stderr/--perf` and `hs run`
       byte-for-byte on non-UTF-8 output; a hand-made 2.9 row with a flat path reads; no capture → no
       paths).
-- [ ] `spec/task-output-storage/drive/capture_drive.sh` with mode `file` (300 tasks with
+- [x] `spec/task-output-storage/drive/capture_drive.sh` with mode `file` (300 tasks with
       `--capture --monitor`, assert no directory under `lib/task` exceeds 256 entries at the top two
       levels, `hs info --stdout` of a binary task matches with `cmp`).
-- [ ] Docs: `docs/_include/config_task_env.rst` (`TASK_OUTPATH`/`ERRPATH`/`CSVPATH` name the sharded
+- [x] Docs: `docs/_include/config_task_env.rst` (`TASK_OUTPATH`/`ERRPATH`/`CSVPATH` name the sharded
       spool, `versionchanged:: 2.10.0`); `docs/_include/task_info_desc.rst` (reads the row's
       location, bytes unchanged) beside its `.. include::` marker in `docs/cli/task_info.rst`.
+- *As built:* `core.io` also exposes `schemes()`, `shard()` and `spool_root()`; `check_template`
+  landed here with the `file` backend's `check` (P2 wires it to the key). `hs run` gained the
+  `SSHException` mapping beside `hs info`. `TASK_CSVPATH` was missing from the task-environment
+  docs and is now listed. `hs info --stderr` writes to <stderr> as before.
 - **Verify:** `uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_client.py tests/test_task_wire.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh" file`.
 - **Touches:** `src/hypershell/core/io/`, `src/hypershell/core/remote.py`, `src/hypershell/client.py`,
   `src/hypershell/task.py`, `tests/`, `docs/`.

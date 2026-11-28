@@ -6,7 +6,7 @@
 
 # Type annotations
 from __future__ import annotations
-from typing import List, Dict, Callable, IO, Tuple, Any, Optional, Type, Final, NamedTuple
+from typing import List, Dict, Callable, Tuple, Any, Optional, Type, Final, NamedTuple
 
 # Standard libs
 import os
@@ -22,6 +22,7 @@ from shutil import copyfileobj
 
 # External libs
 import yaml
+from paramiko import SSHException
 from rich.console import Console, Group
 from rich.syntax import Syntax
 from rich.table import Table
@@ -39,12 +40,11 @@ from sqlalchemy.sql.elements import BinaryExpression, ColumnElement
 from sqlalchemy.types import Text as TEXT
 
 # Internal libs
-from hypershell.core.platform import default_path
 from hypershell.core.config import config
 from hypershell.core.exceptions import (handle_exception, handle_exception_silently, handle_broken_pipe,
                                         get_shared_exception_mapping, ReadingMixin)
-from hypershell.core.logging import Logger, HOSTNAME
-from hypershell.core.remote import SSHConnection
+from hypershell.core.logging import Logger
+from hypershell.core import io as output_io
 from hypershell.core.signal import exit_status_for_signal
 from hypershell.core.types import smart_coerce, JSONData, ranged
 from hypershell.core.config_schema import parse_setting, SettingError, advise, shown, read_value, Kind, FORMS
@@ -200,6 +200,7 @@ class TaskInfoApp(ReadingMixin, Application):
     exceptions = {
         Task.NotFound: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
         BrokenPipeError: handle_broken_pipe,  # e.g. `hs info UUID --stdout | head`
+        SSHException: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
         **get_shared_exception_mapping(__name__)
     }
 
@@ -257,14 +258,25 @@ class TaskInfoApp(ReadingMixin, Application):
             print(output, file=sys.stdout, flush=True)
 
     def print_file(self: TaskInfoApp, filetype: str) -> None:
-        """Print file contents, fetch from client if necessary."""
-        remote_path, local_path, stream = self.remote_files[filetype]
-        if remote_path is None:
+        """
+        Print the captured file the task's row names in `filetype`, bytes unchanged.
+
+        The row holds a locator, read through :mod:`hypershell.core.io` for its scheme; a bare path
+        is a file, read here when it exists and otherwise from the task's client host over SFTP.
+        Standard error goes to <stderr>; output and resource metrics go to <stdout>.
+        """
+        locator = getattr(self.task, filetype)
+        if locator is None:
             raise RuntimeError(f'"{filetype}" unavailable for task ({self.uuid})')
-        if not os.path.exists(local_path) and self.task.client_host != HOSTNAME:
-            self.copy_remote_files()
-        with open(local_path, mode='r') as in_stream:
-            copyfileobj(in_stream, stream)
+        stream = sys.stderr if filetype == 'errpath' else sys.stdout
+        with output_io.open(locator, host=self.task.client_host) as data:
+            stream.flush()
+            if (out := getattr(stream, 'buffer', None)) is not None:
+                copyfileobj(data, out)
+                out.flush()
+            else:  # A text-only stream (e.g., replaced in-process)
+                stream.write(data.read().decode(errors='replace'))
+                stream.flush()
 
     @functools.cached_property
     def format_method(self: TaskInfoApp) -> Dict[str, Callable[[dict], str]]:
@@ -275,41 +287,9 @@ class TaskInfoApp(ReadingMixin, Application):
         }
 
     @functools.cached_property
-    def remote_files(self: TaskInfoApp) -> Dict[str, Tuple[str | None, str, IO]]:
-        """Mapping of remote to local file paths with associated ."""
-        return {
-            'outpath': (self.task.outpath, self.outpath, sys.stdout),
-            'errpath': (self.task.errpath, self.errpath, sys.stderr),
-            'csvpath': (self.task.csvpath, self.csvpath, sys.stdout),
-        }
-
-    def copy_remote_files(self: TaskInfoApp) -> None:
-        """Copy output and error files and to local host."""
-        log.debug(f'Fetching remote files ({self.task.client_host})')
-        with SSHConnection(self.task.client_host) as remote:
-            for filetype, (remote_path, local_path, _) in self.remote_files.items():
-                if remote_path:
-                    remote.get_file(remote_path, local_path)
-
-    @functools.cached_property
     def task(self: TaskInfoApp) -> Task:
         """Look up the task from the database."""
         return Task.from_id(self.uuid)
-
-    @functools.cached_property
-    def outpath(self: TaskInfoApp) -> str:
-        """Local task output file path."""
-        return os.path.join(default_path.lib, 'task', f'{self.task.id}.out')
-
-    @functools.cached_property
-    def errpath(self: TaskInfoApp) -> str:
-        """Local task error file path."""
-        return os.path.join(default_path.lib, 'task', f'{self.task.id}.err')
-
-    @functools.cached_property
-    def csvpath(self: TaskInfoApp) -> str:
-        """Local task perf file path."""
-        return os.path.join(default_path.lib, 'task', f'{self.task.id}.csv')
 
 
 # Time to wait between database queries
@@ -442,6 +422,7 @@ class TaskRunApp(ReadingMixin, Application):
     interface.add_argument('-t', '--tag', nargs='+', dest='taglist')
 
     exceptions = {
+        SSHException: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
         **get_shared_exception_mapping(__name__)
     }
 
