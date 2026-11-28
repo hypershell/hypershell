@@ -3,10 +3,10 @@ slug: task-output-storage
 title: 'Captured output for millions of tasks: one I/O layer, destinations by URL'
 kind: feature
 appetite: big
-status: in_progress
+status: in_review
 branch: feature/task-output-storage
 base: develop
-current_phase: P6
+current_phase: done
 last_updated: '2026-11-28'
 phases:
 - id: P1
@@ -84,7 +84,7 @@ phases:
     tests/test_cluster_launch.py
 - id: P6
   name: 'Docs: Captured Output page, relays, security and install; full regression'
-  status: pending
+  status: done
   satisfies:
   - R9
   depends_on:
@@ -353,14 +353,21 @@ destination by configuration, so an upstream `hs info` reads output that ran at 
 **Goal:** the user docs describe the destination key, the schemes, sharding, retention and relays
 as one story, marked for 2.10.0, and the build passes with `-W`.
 
-- [ ] `docs/config.rst` "Captured Output" complete and cross-linked (schemes table: `file://`,
+- [x] `docs/config.rst` "Captured Output" complete and cross-linked (schemes table: `file://`,
       `s3://`; sharded layout; the spool; `task.spool_keep`; relays; a 2.9 `hs info` cannot read a
       2.10 `s3://` or sharded row).
-- [ ] `docs/security.rst` (the `hs info` SFTP fetch now streams with no local copy; S3 credentials
+- [x] `docs/security.rst` (the `hs info` SFTP fetch now streams with no local copy; S3 credentials
       stay in the AWS chain); `docs/_include/task_run_desc.rst`; `docs/getting_started.rst` pointer
       from `--capture` to the new section; `AGENTS.md` repository map (`core/io`).
-- [ ] Every new passage carries `versionadded`/`versionchanged:: 2.10.0`; examples follow the
+- [x] Every new passage carries `versionadded`/`versionchanged:: 2.10.0`; examples follow the
       conventions above.
+- *As built:* `docs/config.rst` gains a schemes table (destination and recorded locator per scheme),
+  a binary-safe read paragraph (`hs wait` through `hs info`), and "Relays" and "Compatibility"
+  subsections; the compatibility note says a client of an earlier release writes flat paths, not
+  that a 2.9 client ignores the variable (unconfirmed for every 2.9 alpha, `research/03`).
+  `docs/cli/task_run.rst` takes the 2.10.0 marker beside the `task_run_desc.rst` include. The man
+  pages in `share/man/` still carry the old `hs run` sentence: they are regenerated at release, not
+  per commit. The docs build binds a socket (`sphinx_sitemap`), so it runs outside a sandbox.
 - **Verify:** `uv run --python 3.12 --group docs sphinx-build -W --keep-going -q -E -b html docs docs/_build/html && uv run pytest -v tests/test_io.py tests/test_io_s3.py tests/test_capture.py tests/test_spool_keep.py tests/test_relay_output.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_docs.py tests/test_completions.py`.
 - **Touches:** `docs/`, `AGENTS.md`.
 

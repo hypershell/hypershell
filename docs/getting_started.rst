@@ -210,6 +210,13 @@ expansion. Many meta-patterns are supported (see full overview of :ref:`template
    (:pr:`52`).
 
 Capturing `stdout` and `stderr` is supported directly in fact with the ``--capture`` option.
+Each *client* spools the files on its own host; set ``task.output`` to store them on a shared
+filesystem or in object storage instead (see :ref:`Captured Output <config_captured_output>`).
+
+.. versionchanged:: 2.10.0
+   Captured files are spooled in sharded directories and may be stored at a configured
+   destination.
+
 See the full documentation for environment variables under :ref:`configuration <config>`.
 
 Add arbitrary tags to one or whole collections of tasks to track additional context.

@@ -162,6 +162,29 @@ keeps its spool path: its output is never lost and its exit status is its own.
 ``hs cluster`` hands its destination to the clients it launches through their environment
 (``HYPERSHELL_TASK_OUTPUT``), never as an option, in every launch mode.
 
+The destination names its scheme as a URL does, and the task records a location of the same kind:
+
+.. list-table::
+    :header-rows: 1
+    :widths: 20 40 40
+
+    * - Scheme
+      - Destination
+      - Recorded on the task
+    * - ``file://``
+      - A directory on this host or a shared filesystem: ``file:///path/``, ``file://localhost/path/``
+        or a plain absolute path. The files are sharded under it as in the spool.
+      - The file's absolute path, as before 2.10. Read where it is; else from the reader's own
+        ``lib/task/``; else streamed from the client's host over SFTP.
+    * - ``s3://``
+      - A bucket and prefix, ``s3://bucket/prefix/`` (the ``s3`` extra). See
+        :ref:`object storage <config_captured_output_s3>`.
+      - The object's URI, read from the store by any host with credentials.
+
+``hs info --stdout``, ``--stderr`` and ``--perf``, and ``hs run``, read whatever location the task
+records and print its bytes unchanged, so output that is not text comes back as it was written.
+``hs wait`` shows a task through ``hs info``, the same way.
+
 .. _config_captured_output_s3:
 
 Object storage
@@ -230,6 +253,23 @@ The count is kept by each client process: a client that exits leaves the files i
 a file whose upload failed stays, since its task records the spool path. A client launched by
 ``hs cluster`` reads ``task.spool_keep`` from its configuration files or its environment, like any
 other key.
+
+Relays
+^^^^^^
+
+A relay's site clients capture output when the relay has ``task.output`` set, and store it there;
+the upstream rows record those locations, so a destination both sides reach (such as an ``s3://``
+location) makes output that ran at a site readable upstream. See
+:ref:`captured output at a site <cli_relay_output>`.
+
+Compatibility
+^^^^^^^^^^^^^
+
+Rows written by earlier releases hold flat paths (``lib/task/<id>.out``); they are read where they
+are, as before, and nothing is moved or re-sharded. The converse does not hold: ``hs info`` of a
+2.9 release cannot read a sharded spool path or an ``s3://`` location written by 2.10, so read
+2.10 output with 2.10. A client of an earlier release reads no destination: it writes flat paths
+in its own ``lib/task/``, as it always did.
 
 ------
 

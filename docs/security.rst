@@ -79,9 +79,11 @@ channel:
 
 2. **Data exposure.** Task definitions, exit status, timing, and heartbeat data travel
    through the queue. Task ``stdout`` and ``stderr`` do *not* — they are written to disk
-   on the client (locally, or on a shared filesystem if one is configured) and retrieved
-   on demand over SFTP via :class:`~hypershell.core.remote.SSHConnection` when the
-   operator runs ``hs info --stdout`` or similar. Without transport encryption, the
+   on the client and stored where ``task.output`` names (a shared filesystem, or an
+   ``s3://`` location), and read on demand when the operator runs ``hs info --stdout`` or
+   similar: from that location, or over SFTP via
+   :class:`~hypershell.core.remote.SSHConnection` for a file left on the client's host
+   (see :ref:`Captured Output <config_captured_output>`). Without transport encryption, the
    metadata that *does* flow over the queue (including the authentication handshake) is
    readable on the wire.
 
@@ -571,7 +573,16 @@ Two *HyperShell* features rely on SSH:
   material, and remote shell are configured through the user's standard ``~/.ssh/config``.
 * ``hs info <task> --stdout`` / ``--stderr`` fetches the captured task output from the
   client host over SFTP — via ``paramiko`` (:class:`~hypershell.core.remote.SSHConnection`) —
-  since output is *not* sent through the queue.
+  since output is *not* sent through the queue, when the task records a file that is not
+  reachable from the reader's host. The file is streamed to the reader; no copy is kept.
+
+.. versionchanged:: 2.10.0
+   Output fetched over SFTP is streamed, not copied into the reader's site. Output stored at an
+   ``s3://`` destination is read from the store, not over SSH: access to it is governed by the
+   store's credentials, which come from the standard AWS configuration (environment variables,
+   profiles, the shared configuration and credentials files) and are never kept in *HyperShell*'s
+   own configuration. Grant clients write access and readers read access to the destination
+   only; the bucket's own policy governs who else can read the output.
 
 Security for these paths is provided entirely by SSH itself — host key verification, key
 rotation, ``authorized_keys`` policy, ``StrictHostKeyChecking``, and so on. *HyperShell*

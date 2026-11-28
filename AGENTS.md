@@ -94,8 +94,11 @@ Top-level package `src/hypershell/`:
 `exceptions`, `fsm` (`StateMachine`), `thread` (`Thread` base), `queue` (transport +
 TLS-aware manager), `tls` (`TLSConfig`, cert generation), `heartbeat`, `template`, `tag`,
 `types` (JSON `serialize`/`deserialize`), `resource` (per-node resource accounting),
-`remote` (paramiko SFTP for task-output retrieval), `platform` (site paths), `pretty_print`,
-`uuid`. **There is no `core/cipher.py`** — TLS is entirely `core/tls.py` + `core/queue.py`
+`remote` (paramiko SFTP for task-output retrieval), `io` (captured output, a package: the
+`Destination` interface and scheme registry, the sharded spool, `SpoolKeeper`; backends
+`io/file.py` (`file://`, bare paths, SFTP reads through `remote`) and `io/s3.py` (`s3://`, boto3
+imported on use, the `s3` extra); every read and write of task output goes through it),
+`platform` (site paths), `pretty_print`, `uuid`. **There is no `core/cipher.py`** — TLS is entirely `core/tls.py` + `core/queue.py`
 (`ciphers` is just an OpenSSL-string field on `TLSConfig`).
 
 Two repo-level trees sit outside the package: **`.agents/`** — the spec-driven "software
