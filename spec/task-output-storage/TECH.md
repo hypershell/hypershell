@@ -6,7 +6,7 @@ appetite: big
 status: in_progress
 branch: feature/task-output-storage
 base: develop
-current_phase: P3
+current_phase: P4
 last_updated: '2026-11-28'
 phases:
 - id: P1
@@ -43,7 +43,7 @@ phases:
 - id: P3
   name: 's3:// backend extracted from turso P5: upload, failure keeps the spool, stream
     back'
-  status: pending
+  status: done
   satisfies:
   - R4
   - R5
@@ -256,20 +256,29 @@ at start, and launched clients receive the destination by environment (PLAN D1, 
 the URI on success, keep the spool path and the exit status on failure, stream the object back
 from any host with credentials ([`research/01`](research/01-turso-s3-extraction.md)).
 
-- [ ] `src/hypershell/core/io/s3.py` from `git show 1d619254:src/hypershell/core/s3.py`: same
+- [x] `src/hypershell/core/io/s3.py` from `git show 1d619254:src/hypershell/core/s3.py`: same
       timeouts, retries, multipart and `split_s3_uri`; `put` (`join_s3_uri(destination, name)`,
       content type by extension), `open` (`get_object()['Body']` as a readable stream), `exists`
       (`head_object`, 404 → False), `delete`, `check` (`require_s3`, bucket present); one client per
       executor thread (thread-local), never the module-level `boto3.client`.
-- [ ] Packaging: `s3 = ["boto3>=1.28.0"]`; dev `boto3>=1.28.0`, `moto[s3]>=5`, `flask`,
+- [x] Packaging: `s3 = ["boto3>=1.28.0"]`; dev `boto3>=1.28.0`, `moto[s3]>=5`, `flask`,
       `flask-cors`; `uv lock` (needs PyPI); CI install-job extras gain `s3`.
-- [ ] `task.py`: `S3Error` → one-line `runtime_error`.
-- [ ] Tests: `tests/test_io_s3.py` (P5's `test_s3.py` recast: `aws_env`, `mock_aws`,
+- [x] `task.py`: `S3Error` → one-line `runtime_error`.
+- [x] Tests: `tests/test_io_s3.py` (P5's `test_s3.py` recast: `aws_env`, `mock_aws`,
       `ThreadedMotoServer` through `AWS_ENDPOINT_URL`; upload/multipart, failure keeps spool path
       and `exit_status` 0, `hs info --stdout/--stderr/--perf` byte-for-byte from a second
       subprocess, guard without boto3 → `runtime_error` naming the extra).
-- [ ] Docs: `docs/install.rst` (`s3` extra); `docs/config.rst` S3 subsection (credentials from the
+- [x] Docs: `docs/install.rst` (`s3` extra); `docs/config.rst` S3 subsection (credentials from the
       AWS chain; P5's pitfalls: IMDS, checksums, path-style addressing; bucket policy owns lifecycle).
+- *As built:* `S3Destination` keeps one client per thread (`threading.local`) on the registered
+  backend; `put` turns boto3's `S3UploadFailedError` and botocore errors into a one-line `S3Error`
+  ("Could not store …"), which the executor logs and survives; `open` wraps the `get_object` body
+  in a buffered raw stream (read errors are `S3Error` too); `exists` treats a 404 (missing key or
+  bucket) as False. Content type by extension (`out`/`err` text, `csv` CSV, else octet-stream).
+  `is_s3_uri` accepts any letter case of the scheme, matching `scheme_of`. `S3Error` is mapped
+  explicitly beside `SSHException` in `hs info` and `hs run` (it is a `RuntimeError`, so the shared
+  mapping already gave the same line). Executor-level S3 tests live in `tests/test_io_s3.py`.
+  The spool is kept after a successful upload (retention is P4's keeper; turso P5 deleted it).
 - **Verify:** `uv run pytest -v tests/test_io_s3.py tests/test_io.py tests/test_capture.py`.
 - **Touches:** `src/hypershell/core/io/s3.py`, `src/hypershell/task.py`, `pyproject.toml`, `uv.lock`,
   `.github/workflows/tests.yml`, `tests/`, `docs/`.

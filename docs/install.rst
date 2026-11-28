@@ -63,6 +63,12 @@ the package directly from the package index, the following optional `extras` are
   compression option (``logging.compress = "zstd"``).
 * ``cron``: enable cron-style, time-based log-rotation schedules via
   `croniter <https://pypi.org/project/croniter/>`_ (e.g., ``logging.rotate = "@midnight"``).
+* ``s3``: install `boto3 <https://pypi.org/project/boto3/>`_ to store captured task output on S3
+  or an S3-compatible object store (``task.output = "s3://..."``). It is needed wherever clients
+  run and wherever ``hs info`` reads that output (see
+  :ref:`captured output <config_captured_output>`).
+
+  .. versionadded:: 2.10.0
 
 Extras can be combined, e.g. ``'hypershell[postgres,uuid7]'``.
 

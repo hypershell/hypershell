@@ -59,6 +59,9 @@ postgres-c = ["psycopg[c]>=3.1"]
 uuid7 = ["uuid-utils>=0.16.0"]
 zstd = ["zstandard>=0.25.0"]
 cron = ["croniter>=6.2.2"]
+# Captured task output on S3 or an S3-compatible store (`task.output = "s3://..."`). The floor is
+# where AWS_ENDPOINT_URL joined the standard configuration chain.
+s3 = ["boto3>=1.28.0"]
 #TODO: turso = ["pyturso>=0.1.4", "sqlalchemy-turso>=0.2.0"]
 
 [dependency-groups]
@@ -71,6 +74,11 @@ dev = [
     "ipython>=9.4.0",
     "croniter>=6.2.2",
     "zstandard>=0.25.0",
+    # The s3:// backend, tested against moto's in-process mock and its local server (flask).
+    "boto3>=1.28.0",
+    "moto[s3]>=5",
+    "flask",
+    "flask-cors",
     #TODO: "pyturso>=0.1.4",
     #TODO: "sqlalchemy-turso>=0.2.0",
 ]

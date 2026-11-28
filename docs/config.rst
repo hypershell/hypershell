@@ -162,6 +162,48 @@ keeps its spool path: its output is never lost and its exit status is its own.
 ``hs cluster`` hands its destination to the clients it launches through their environment
 (``HYPERSHELL_TASK_OUTPUT``), never as an option, in every launch mode.
 
+.. _config_captured_output_s3:
+
+Object storage
+^^^^^^^^^^^^^^
+
+Set ``task.output`` to an ``s3://bucket/prefix/`` location to store the files on S3 or an
+S3-compatible store. When a task ends, the client uploads each of its spooled files as
+``<prefix>/<id>.out``, ``.err`` and ``.csv``, and the task records each object's URI;
+``hs info`` and ``hs run`` read it straight from the store, from any host with credentials, without
+SFTP. The ``s3`` extra (:ref:`installation <install>`) is needed wherever clients run and wherever
+the output is read; without it, a client given an ``s3://`` destination does not start.
+
+.. code-block:: shell
+
+    export HYPERSHELL_TASK_OUTPUT='s3://my-bucket/campaign/{group}/'
+    hs cluster tasks.in -N16 --launcher=srun --capture
+
+If an upload fails (no such bucket, access denied, the store out of reach), the client logs an
+error naming the task and the location, and the task records its spool path, so ``hs info`` still
+finds it on the client's host. The task's exit status is never changed, and the client goes on to
+the next task. An upload holds its executor until it is done, within bounded timeouts and retries
+(10 seconds to connect, 60 to read, three attempts per request); files above 8 MiB go in parts.
+
+**Credentials and endpoint** come from the standard AWS configuration (``AWS_ACCESS_KEY_ID`` and
+``AWS_SECRET_ACCESS_KEY``, ``AWS_PROFILE``, the shared configuration and credentials files, and so
+on); HyperShell has no settings of its own for them. For an S3-compatible store set
+``AWS_ENDPOINT_URL``. These variables must reach every client: a launcher has to pass the
+environment through (``srun`` does by default; ``mpirun`` needs ``-x``), and over ``--ssh`` no
+``AWS_`` variable is sent, so give the remote hosts an AWS configuration of their own. Some
+pitfalls with S3-compatible stores and compute nodes:
+
+- On a node without cloud credentials, the AWS libraries probe for instance metadata, which can
+  stall each upload. Set ``AWS_EC2_METADATA_DISABLED=true``.
+- Since boto3 1.36, requests carry checksums that some older S3-compatible stores reject. Set
+  ``AWS_REQUEST_CHECKSUM_CALCULATION=when_required`` and
+  ``AWS_RESPONSE_CHECKSUM_VALIDATION=when_required``.
+- A store addressed by host name may need path-style addressing: ``addressing_style = path`` in the
+  ``s3`` settings of the profile in the AWS configuration file.
+
+HyperShell writes and reads the objects only: retention, versioning and cleanup of the bucket (and
+of parts left by an interrupted multipart upload) are the bucket's policy.
+
 ------
 
 Signals

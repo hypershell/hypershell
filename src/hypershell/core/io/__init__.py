@@ -9,8 +9,9 @@ puts them at a destination and records the locator it gets back on the task row.
 that locator through :func:`open`, whatever the scheme. A destination or locator names its scheme
 as a URL does (``s3://bucket/prefix``); a value without one is a path, read as ``file://``.
 
-Schemes register a :class:`Destination` backend (:func:`register`). The ``file`` backend is always
-present; others load their own dependencies only when used.
+Schemes register a :class:`Destination` backend (:func:`register`): ``file`` (local and shared
+filesystems, SFTP for reading from another host) and ``s3`` (S3 and S3-compatible stores, the "s3"
+extra). A backend loads its own dependencies only when used.
 """
 
 
@@ -202,4 +203,6 @@ def open_spool(path: str, mode: str = 'w') -> IO:
 
 # Backends registered at import (each loads its own dependencies only when used).
 from hypershell.core.io.file import FileDestination  # noqa: E402 (needs the definitions above)
+from hypershell.core.io.s3 import S3Destination  # noqa: E402 (boto3 is imported only on use)
 register('file', FileDestination())
+register('s3', S3Destination())

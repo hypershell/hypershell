@@ -45,6 +45,7 @@ from hypershell.core.exceptions import (handle_exception, handle_exception_silen
                                         get_shared_exception_mapping, ReadingMixin)
 from hypershell.core.logging import Logger
 from hypershell.core import io as output_io
+from hypershell.core.io.s3 import S3Error
 from hypershell.core.signal import exit_status_for_signal
 from hypershell.core.types import smart_coerce, JSONData, ranged
 from hypershell.core.config_schema import parse_setting, SettingError, advise, shown, read_value, Kind, FORMS
@@ -201,6 +202,7 @@ class TaskInfoApp(ReadingMixin, Application):
         Task.NotFound: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
         BrokenPipeError: handle_broken_pipe,  # e.g. `hs info UUID --stdout | head`
         SSHException: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
+        S3Error: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
         **get_shared_exception_mapping(__name__)
     }
 
@@ -423,6 +425,7 @@ class TaskRunApp(ReadingMixin, Application):
 
     exceptions = {
         SSHException: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
+        S3Error: functools.partial(handle_exception, logger=log, status=exit_status.runtime_error),
         **get_shared_exception_mapping(__name__)
     }
 
