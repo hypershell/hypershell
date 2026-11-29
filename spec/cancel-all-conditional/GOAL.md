@@ -110,22 +110,23 @@ answer before `/hs-build`.** `/hs-plan` designs to the proposal in each.
   2.9.1 (maintainer, 2026-11-29). The seed's R1 to R4 carried forward as R1, R3, R4 and R6; R2, R5
   and R7 added for the downstream signature requirement and the repository's own statement of the
   write paths.
-- **C1 — Open (foreman): change `cancel_all` in place, or add a new name?** *Proposed: in place*,
+- **C1 — Ruled (foreman, 2026-11-29): change `cancel_all` in place, or add a new name?** *Proposed: in place*,
   keeping the 2.9.0 signature: no caller is known to want a completed row overwritten (the seed's
   question; both external callers carry conditional copies to avoid it), and one cancel is simpler
   than two. The cost: a caller cannot feature-detect the fix; it must require HyperShell 2.9.1 or
   later (the plugin already checks a version range at start). The alternative, a new classmethod
   (for example `Task.cancel_unfinished(ids) -> List[str]`) beside an unchanged `cancel_all`, can be
   detected with `hasattr`, but keeps the overwrite available and doubles the surface; its name
-  would be fixed in this GOAL before build.
-- **C2 — Open (foreman): must the return tell "already complete" from "contended at the bound"?**
+  would be fixed in this GOAL before build. **Ruling: in place**, keeping the 2.9.0 signature; the
+  release notes and docstring say callers require 2.9.1 or later.
+- **C2 — Ruled (foreman, 2026-11-29): must the return tell "already complete" from "contended at the bound"?**
   *Proposed: no*; the return stays the list of ids cancelled (R5), and the docstring says how to tell
   the rest apart: a row left out that reads complete was complete; one that still reads unfinished
   was contended at the bound (a WARNING names it), and a caller may cancel it again. A richer return
-  would change the signature the plugin imports.
-- **C3 — Open (foreman): is it acceptable that cancelling an already-cancelled task becomes a
+  would change the signature the plugin imports. **Ruling: no, as proposed.**
+- **C3 — Ruled (foreman, 2026-11-29): is it acceptable that cancelling an already-cancelled task becomes a
   no-op** (its `completion_time` no longer restamped, its id no longer returned)? *Proposed: yes*;
-  it follows from R1, and a cancelled task is complete.
+  it follows from R1, and a cancelled task is complete. **Ruling: yes, as proposed.**
 
 ## Related materials
 
