@@ -3,7 +3,7 @@ slug: task-output-storage
 title: 'Captured output for millions of tasks: one I/O layer, destinations by URL'
 kind: feature
 appetite: big
-status: in_review
+status: done
 branch: feature/task-output-storage
 base: develop
 current_phase: done
