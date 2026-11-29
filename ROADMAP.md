@@ -827,20 +827,6 @@ open whether a lease's owner is the submitter's signing identity · Depends on: 
 attached mode and its Part III; `issues/untrusted-server-task-signing.md`*
 **Seed:** [`issues/submitter-lease.md`](issues/submitter-lease.md) · *status: unshaped*
 
-## Captured output has no design for millions of tasks
-
-Under `--capture` every task leaves files in one flat site directory that nothing ever cleans up,
-`hs info` guesses the path from its own site instead of reading the row, and a relay's site clients
-do not capture at all. One `core.io` layer with destinations by URL fixes the shape: the task spools
-locally, a client thread pushes the files to `file://` (sharded) or `s3://` (extracted from turso
-P5), records the locator in `outpath`/`errpath`, and cleans the spool by a `keep`-style policy;
-every command that shows output opens the locator through `core.io`. First of three output cycles.
-
-*Target: 2.10.0 · Horizon: the first 2.10.0 alphas · Depends on: — · Refs: `feature/turso` P5
-(`core/s3.py`); `client-io-hygiene`; `docs-and-runtime-surfacing` R2; prerequisite for
-`run-srun-semantics`*
-**Seed:** [`issues/task-output-storage.md`](issues/task-output-storage.md) · *status: adopted:task-output-storage*
-
 ## Millions of small outputs should land in a few large archives
 
 A `tar://` destination appends each finished task's output to a rolling archive, by a size, count or
@@ -848,7 +834,7 @@ time policy as log rotation does. The locator records the member's offset and le
 range-reads one member and never asks whether the archive changed. Optional per-member zstd or gzip.
 Second of three output cycles.
 
-*Target: 2.10.0 · Horizon: 2.10.0 alphas · Depends on: `task-output-storage` · Refs:
+*Target: 2.10.0 · Horizon: 2.10.0 alphas · Depends on: `task-output-storage` (landed, #131) · Refs:
 `core/logging.py` rotation and `claim_file_slot`*
 **Seed:** [`issues/task-output-bundles.md`](issues/task-output-bundles.md) · *status: shaped*
 
@@ -860,7 +846,7 @@ compressed on TimescaleDB). The cap defaults to about 1 MB per stream; the clien
 spool too, so a stream the cap cuts stays recoverable there, and the row says where. Third of three
 output cycles.
 
-*Target: 2.10.0 · Horizon: 2.10.0 alphas · Depends on: `task-output-storage` · Refs: a 2.10.0 wire
+*Target: 2.10.0 · Horizon: 2.10.0 alphas · Depends on: `task-output-storage` (landed, #131) · Refs: a 2.10.0 wire
 addition (a new queue request); later live output for `hs run`*
 **Seed:** [`issues/task-output-stored.md`](issues/task-output-stored.md) · *status: shaped*
 
@@ -873,7 +859,7 @@ HyperShell's own failures, as GNU `timeout` has), cancel its task on a signal, g
 `--timeout`, take `hs submit`'s options, and read output from the row's locator through `core.io`.
 
 *Target: 2.10.0 · Horizon: 2.10.0 alphas, after `task-output-storage` · Depends on:
-`task-output-storage` · Refs: `run-exit-status-failure-aware` (declined for `hs cluster`/`hs server`;
+`task-output-storage` (landed, #131) · Refs: `run-exit-status-failure-aware` (declined for `hs cluster`/`hs server`;
 `hs run` carries the task's status, maintainer 2026-11-26); `client-io-hygiene`;
 `templating-and-remote-env-contract`; `evicted-client-fencing-and-cancel-reach`*
 **Seed:** [`issues/run-srun-semantics.md`](issues/run-srun-semantics.md) · *status: shaped*
