@@ -93,7 +93,8 @@ with relay sites.
   task already held or staged (each capped by its walltime, `-W`, when one is set), plus the
   start-up of a client launched before the signal and not yet registered (including its
   `--delay-start`), plus one eviction period (`server.evict`) for a client or relay that stops
-  beating, plus the R3 allowance. The user docs SHALL state this bound.
+  beating, plus one `relay.heartrate` period for an idle relay to learn it is retired (C1), plus
+  the R3 allowance. The user docs SHALL state this bound.
 - **R8** — Tests SHALL send SIGUSR1 to an autoscaling cluster with a client connected and with none
   connected, and to an autoscaling server with a relay connected, and assert the exit status, that
   each process exits within its bound, and (cluster) that the client's row is disconnected, not
@@ -124,7 +125,7 @@ in its own phase, so a different answer changes that phase, not the rest.
 - **C0 — Kind, appetite, target** (seed, `status: unshaped`): `fix`, appetite `small`, target
   2.9.1 (maintainer, 2026-11-29). The seed's R1 to R4 were input, widened by two cases the shaping
   probe and a read of the relay puller found: no client ever connected (R4), and an idle relay (R6).
-- **C1 — Open (foreman): how does an idle relay learn the server is draining?** A relay with no
+- **C1 — Ruled (foreman, 2026-11-29): how does an idle relay learn the server is draining?** A relay with no
   site client never asks for work, so it never hears the shutdown reply, keeps beating, and holds
   the autoscaling server up forever. Options: **(a)** once signalled, the server's topology names
   every relay identity that has no site client as retired (the existing `retired` set), so the relay
@@ -132,24 +133,25 @@ in its own phase, so a different answer changes that phase, not the rest.
   relays; its log says "retired", which reads oddly. **(b)** a relay change: an idle zone asks once
   per period, so it hears the shutdown; needs a 2.9.1 relay, widens the appetite. **(c)** drop R6's
   idle case: an idle relay holds the server until SIGTERM, which fails the downstream requirement.
-  *Proposed: (a).*
-- **C2 — Open (foreman): where the no-client exit (R4) lives.** Today the server's heart monitor
+  **Ruling: (a).** It works with 2.9.0 relays, which 2.9.1 must serve; the log wording is cosmetic,
+  and R7 names one `relay.heartrate` period for it.
+- **C2 — Ruled (foreman, 2026-11-29): where the no-client exit (R4) lives.** Today the server's heart monitor
   waits for a first client before it can end. **(a)** the autoscaling cluster and server wrappers
   stop their server once the signal has been seen, nothing is connected and no launched client is
   still running; plain `hs server` is unchanged. **(b)** the heart monitor ends on the signal with no
   client ever seen, which also changes plain `hs server` on SIGUSR1 (`server.py`, high blast radius).
-  *Proposed: (a).*
-- **C3 — Open (foreman): does the cluster wait for its launched client processes to exit?** A
+  **Ruling: (a).** Plain `hs server` and `server.py` are not touched by a patch release.
+- **C3 — Ruled (foreman, 2026-11-29): does the cluster wait for its launched client processes to exit?** A
   client that has disconnected may still be running briefly; if the cluster exits first, a client
   run as a job step inside the cluster's own allocation can be killed with it and recorded as
   failed. *Proposed: yes, as `RemoteCluster` already does after its server ends
   (`cluster/watch.py::watch_launched`); a process still running after a short bounded wait is
-  warned about by pid and left, not killed.*
-- **C4 — Open (foreman): is R7's bound enough for the downstream caller?** R7 bounds the drain by
+  warned about by pid and left, not killed.* **Ruling: yes, as proposed**, a 5-second wait.
+- **C4 — Ruled (foreman, 2026-11-29): is R7's bound enough for the downstream caller?** R7 bounds the drain by
   work already handed out, not by a fixed time; without `-W`, one long task holds it. A fixed cap
   would be a new option or setting: under the CLI ruling of 2026-11-29 an option needs the
-  maintainer's explicit approval, and none is planned here. *Proposed: R7 as written; the plugin
-  chooses its grace and falls back to SIGTERM.*
+  maintainer's explicit approval, and none is planned here. **Ruling: R7 as written**; the caller
+  chooses its grace period and falls back to SIGTERM. A fixed cap is not part of this fix.
 
 ## Related materials
 
