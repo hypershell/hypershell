@@ -862,6 +862,30 @@ HyperShell's own failures, as GNU `timeout` has), cancel its task on a signal, g
 `templating-and-remote-env-contract`; `evicted-client-fencing-and-cancel-reach`*
 **Seed:** [`issues/run-srun-semantics.md`](issues/run-srun-semantics.md) · *status: shaped*
 
+## A client of another minor release runs silently
+
+A server or relay serves any client that speaks the current work-request protocol, whatever its
+release, so a 2.9 client in a 2.10 run ignores settings it does not know (a `task.output` destination
+among them) and nothing says so. The client should state its release at connect: another major or
+minor release is refused with an error naming both, and another patch release connects with a
+warning. A relay applies the rule on both sides.
+
+*Target: 2.10.0 · Horizon: the next cycle after `task-output-storage` (maintainer, 2026-11-29) ·
+Depends on: — · Refs: `PROTOCOL` and `ClientTooOld` in `core/queue.py`; the CLI ruling of
+2026-11-29 in `AGENTS.md`; `cluster-launch-failures`*
+**Seed:** [`issues/client-server-version-alignment.md`](issues/client-server-version-alignment.md) · *status: unshaped*
+
+## `hs relay` withholds options its roles share
+
+A relay is a server to its site clients and a client of its upstream, but most settings either role
+takes on `hs server` or `hs client` can be given to `hs relay` only by configuration. It should take
+each option with a meaning for it under the same name, with new names only where a name would mean
+the other role. Configuration stays the recommended way to describe a deployment.
+
+*Target: 2.10.0 · Horizon: 2.10.0 alphas · Depends on: — · Refs: `task-output-storage` (`--capture`,
+`-o` on `hs relay`); the CLI ruling of 2026-11-29 in `AGENTS.md`*
+**Seed:** [`issues/relay-cli-parity.md`](issues/relay-cli-parity.md) · *status: unshaped*
+
 ## Retire the forked queue manager
 
 `SecureManager.start` still serves the queue from a forked child, though every command serves
