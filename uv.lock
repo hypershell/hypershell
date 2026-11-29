@@ -691,7 +691,7 @@ wheels = [
 
 [[package]]
 name = "hypershell"
-version = "2.9.0"
+version = "2.10.0a1"
 source = { editable = "." }
 default-groups = ["dev", "docs"]
 dependencies = [

@@ -28,7 +28,7 @@ level margin: \\n[rst2man-indent\\n[rst2man-indent-level]]
 .\" new: \\n[rst2man-indent\\n[rst2man-indent-level]]
 .in \\n[rst2man-indent\\n[rst2man-indent-level]]u
 ..
-.TH "HS" "1" "Nov 27, 2026" "2.9.0" "hypershell"
+.TH "HS" "1" "Nov 29, 2026" "2.10.0a1" "hypershell"
 .SH NAME
 hs \- Process shell commands over a distributed, asynchronous queue
 .SH SYNOPSIS
@@ -93,7 +93,7 @@ Stand up the \fBserver\fP on its own and scale \fBclients\fP as desired, and \fB
 .TP
 .B \fBhs cluster [\-h]\fP \fB[FILE | \-\-from\-json SPEC | \-\-restart | \-\-forever]\fP \fB[\-\-repeat | \-\-update]\fP
 \fB[\-N NUM]\fP \fB[\-t CMD]\fP \fB[\-b SIZE]\fP \fB[\-w SEC]\fP \fB[\-Q SEC]\fP
-\fB[\-H ADDR]\fP \fB[\-\-advertise ADDR]\fP \fB[\-p PORT]\fP \fB[\-r NUM [\-\-eager]]\fP \fB[\-f PATH]\fP \fB[\-\-capture | [\-o PATH] [\-e PATH]]\fP
+\fB[\-H ADDR]\fP \fB[\-\-advertise ADDR]\fP \fB[\-p PORT]\fP \fB[\-r NUM [\-\-eager]]\fP \fB[\-f PATH]\fP \fB[\-\-capture [\-o DEST] | [\-o PATH] [\-e PATH]]\fP
 \fB[\-\-ssh [HOST... | \-\-ssh\-group NAME] [\-\-env] | \-\-mpi | \-\-launcher=ARGS...]\fP
 \fB[\-\-no\-db [\-\-no\-confirm] | \-\-initdb]\fP \fB[\-d SEC]\fP \fB[\-T SEC]\fP \fB[\-W SEC]\fP \fB[\-S SEC]\fP \fB[\-R NUM]\fP
 \fB[\-c NUM]\fP \fB[\-m MEM]\fP \fB[\-C NUM]\fP \fB[\-M MEM]\fP \fB[\-\-monitor]\fP \fB[\-\-zone NAME]\fP
@@ -439,14 +439,26 @@ thread, and in turn the \fIcluster\fP\&. If tasks are producing output that need
 tasks need to manage their own output, you can specify a redirect as part of a \fB\-\-template\fP,
 or use \fB\-\-capture\fP to capture these as \fB\&.out\fP and \fB\&.err\fP files.
 .sp
-These are stored local to the \fIclient\fP under \fI<prefix>/lib/task/<uuid>.[out,err]\fP\&.
-Task outputs can be automatically retrieved via SFTP, see \fIinfo\fP\&.
+These are spooled local to the \fIclient\fP under \fI<prefix>/lib/task/\fP, sharded by task id, and
+stored at a destination when one is given (\fB\-o\fP, else \fBtask.output\fP). Task outputs are read
+back from where the task records them, see \fIinfo\fP\&.
+.sp
+A destination set by \fBtask.output\fP turns capture on without this option, unless \fB\-o\fP or
+\fB\-e\fP is given without it (the merged output streams, local only). Launched \fIclients\fP are
+given \fB\-\-capture \-o\fP and the destination.
+.sp
+Mutually exclusive with \fB\-\-errors\fP\&.
 .TP
 .B \fB\-o\fP, \fB\-\-output\fP \fIPATH\fP
 File path for task outputs (default: <stdout>).
 .sp
 If local only (not \fB\-\-ssh\fP, \fB\-\-mpi\fP or \fB\-\-launcher\fP), then the \fIclient\fP can redirect all
 \fIstdout\fP from tasks to some file \fIPATH\fP together.
+.sp
+With \fB\-\-capture\fP, in every mode, \fIPATH\fP is instead the destination for each task\(aqs captured
+files, in place of \fBtask.output\fP: a \fBfile://\fP or \fBs3://\fP URL template, or an absolute
+directory (see \fICaptured Output\fP). A destination that cannot be used stops the cluster before
+any task is submitted.
 .TP
 .B \fB\-e\fP, \fB\-\-errors\fP \fIPATH\fP
 File path for task errors (default: <stderr>).
@@ -986,7 +998,7 @@ See the \fIsecurity\fP section for peer verification modes.
 .TP
 .B \fBhs\fP \fBclient\fP \fB[\-h]\fP
 \fB[\-N NUM]\fP \fB[\-t TEMPLATE]\fP \fB[\-b SIZE]\fP \fB[\-w SEC]\fP \fB[\-H ADDR]\fP \fB[\-p PORT]\fP
-\fB[\-\-capture | [\-o PATH] [\-e PATH]]\fP \fB[\-\-no\-confirm]\fP
+\fB[\-\-capture [\-o DEST] | [\-o PATH] [\-e PATH]]\fP \fB[\-\-no\-confirm]\fP
 \fB[\-d SEC]\fP \fB[\-T SEC]\fP \fB[\-W SEC]\fP \fB[\-S SEC]\fP \fB[\-R NUM]\fP
 \fB[\-C NUM]\fP \fB[\-M MEM]\fP \fB[\-\-monitor]\fP \fB[\-\-zone NAME]\fP
 \fB[\-\-no\-tls | [\-\-tls\-ca PATH] [\-\-tls\-cert PATH] [\-\-tls\-key PATH]]\fP
@@ -1102,6 +1114,10 @@ payloads from clients. Consider using this option when also using \fB\-\-no\-db\
 .TP
 .B \fB\-o\fP, \fB\-\-output\fP \fIPATH\fP
 File path for task outputs (default: <stdout>).
+.sp
+With \fB\-\-capture\fP, \fIPATH\fP is instead the destination for each task\(aqs captured files, in place
+of \fBtask.output\fP: a \fBfile://\fP or \fBs3://\fP URL template, or an absolute directory (see
+\fICaptured Output\fP). A destination that cannot be used stops the client before it connects.
 .TP
 .B \fB\-e\fP, \fB\-\-errors\fP \fIPATH\fP
 File path for task errors (default: <stderr>).
@@ -1114,10 +1130,14 @@ thread, and in turn the \fIcluster\fP\&. If tasks are producing output that need
 tasks need to manage their own output, you can specify a redirect as part of a \fB\-\-template\fP,
 or use \fB\-\-capture\fP to capture these as \fB\&.out\fP and \fB\&.err\fP files.
 .sp
-These are stored local to the \fIclient\fP under \fI<site>/lib/task/<uuid>.[out,err]\fP\&.
-Task outputs can be automatically retrieved via SFTP, see \fIhs info\fP\&.
+These are spooled local to the \fIclient\fP under \fI<site>/lib/task/\fP, sharded by task id, and
+stored at a destination when one is given (\fB\-o\fP, else \fBtask.output\fP). Task outputs are read
+back from where the task records them, see \fIhs info\fP\&.
 .sp
-Mutually exclusive with both \fB\-\-output\fP and \fB\-\-errors\fP\&.
+A destination set by \fBtask.output\fP turns capture on without this option, unless \fB\-o\fP or
+\fB\-e\fP is given without it (the merged output streams).
+.sp
+Mutually exclusive with \fB\-\-errors\fP\&.
 .TP
 .B \fB\-T\fP, \fB\-\-timeout\fP \fISEC\fP
 Timeout in seconds for client. Automatically shutdown if no tasks received (default: never).
@@ -1222,7 +1242,7 @@ See the \fIsecurity\fP section for peer verification modes.
 .TP
 .B \fBhs\fP \fBrelay\fP \fB[\-h]\fP \fB[\-H ADDR]\fP \fB[\-p NUM]\fP \fB[\-\-no\-tls]\fP \fB[\-\-zone NAME ...]\fP \fB[\-N NUM]\fP
 \fB[\-\-launcher CMD]\fP \fB[\-\-launcher\-args ARGS]\fP \fB[\-\-remote\-exe PATH]\fP \fB[\-\-bind ADDR]\fP \fB[\-\-advertise ADDR]\fP
-\fB[\-\-port NUM]\fP \fB[\-\-database PATH]\fP
+\fB[\-\-port NUM]\fP \fB[\-\-database PATH]\fP \fB[\-\-capture [\-o DEST]]\fP
 .UNINDENT
 .sp
 Run relay for one site.
@@ -1415,6 +1435,23 @@ Path to the relay database (default: <lib>/relay/<host>.db).
 .sp
 The default is named for the host, since a home directory is often shared between hosts.
 A node\-local disk is a good place for it. See also \fBrelay.database\fP\&.
+.TP
+.B \fB\-\-capture\fP
+Site \fIclients\fP capture each task\(aqs <stdout> and <stderr> (default: when \fBtask.output\fP is set).
+.sp
+Each task\(aqs files are spooled on the node that ran it and stored at the destination, if there
+is one (\fB\-o\fP, else \fBtask.output\fP), and the row upstream records where they went. A
+\fBtask.output\fP in the relay\(aqs configuration turns capture on without this option. See also
+\fBtask.output\fP\&.
+.TP
+.B \fB\-o\fP, \fB\-\-output\fP \fIDEST\fP
+Destination for the site \fIclients\(aq\fP captured files, with \fB\-\-capture\fP (default:
+\fBtask.output\fP).
+.sp
+A \fBfile://\fP or \fBs3://\fP URL template, or an absolute directory, used in place of
+\fBtask.output\fP, which is then not read. Site \fIclients\fP are given it as \fB\-\-capture \-o\fP\&. A
+relay has no merged output stream, so \fB\-o\fP without \fB\-\-capture\fP is refused, as is a
+destination that cannot be used, before the relay starts.
 .UNINDENT
 .SH SUBMIT USAGE
 .INDENT 0.0
@@ -1836,9 +1873,10 @@ Get metadata and/or task outputs.
 Query for the full metadata on task by ID.
 Extract a specific field using \fB\-x\fP/\fB\-\-extract\fP\&.
 .sp
-Alternatively, dump the captured standard output or errors
-from the finished task (if captured). These files are written
-on the client host and synced with SFTP if necessary.
+Alternatively, dump the captured standard output, errors or resource
+metrics from the finished task (if captured). These are read from the
+location the task records, byte for byte; a file on the client host
+that cannot be found here is streamed from that host over SFTP.
 .SS Arguments
 .INDENT 0.0
 .TP
@@ -1939,6 +1977,9 @@ Submit individual task and wait for completion.
 A database must be configured. The task will not run until scheduled
 by the server process. The <stdout> and <stderr> are written locally
 as if run locally, requires the client to have \fB\-\-capture\fP enabled.
+They are read from the location the task records, byte for byte, as
+\fBhs info\fP reads them: the client\(aqs spool, a shared filesystem, or
+object storage.
 .sp
 The resource tags given with \fB\-t\fP/\fB\-\-tag\fP (\fBcores\fP, \fBmemory\fP and \fBtimeout\fP) take their
 ranges as on \fBhs submit\fP: a value outside its range, or not of its kind, is refused before the
@@ -3503,6 +3544,33 @@ A string takes the same forms as \fB\-S\fP/\fB\-\-signalwait\fP: units \fBd\fP, 
 is seconds.
 .sp
 See also \fB\-S\fP, \fB\-\-signalwait\fP command\-line option.
+.TP
+.B \fB\&.output\fP
+Destination for captured task output (default: none, output stays in the client\(aqs spool).
+.sp
+A URL template naming a directory or prefix, such as \fBfile:///scratch/run/{group}/\fP, a
+plain absolute path, or \fBs3://bucket/prefix/\fP (the \fBs3\fP extra). Setting it turns
+capture on for \fBhs client\fP, \fBhs cluster\fP and \fBhs relay\fP, as \fB\-\-capture\fP does, unless
+\fB\-o\fP or \fB\-e\fP is given without \fB\-\-capture\fP (the merged output streams);
+\fB\-\-capture \-o DEST\fP names a destination in its place. Each finished task\(aqs files are
+stored under it, and the task records where they went: under \fBfile://\fP sharded by task id as in the spool, under \fBs3://\fP as
+\fB<prefix>/<id>.out\fP, \fB\&.err\fP and \fB\&.csv\fP\&. The template
+takes the task\(aqs arguments as a command template does, with \fB{id}\fP, \fB{attempt}\fP,
+\fB{group}\fP, \fB{client_host}\fP, \fB{slot}\fP and \fB{slot_count}\fP as named fields. A value
+that does not begin with a known scheme or \fB/\fP stops the command before it starts (exit
+status 3). Launched \fIclients\fP are given the destination as \fB\-\-capture \-o\fP\&. See
+\fI\%Captured Output\fP\&.
+.TP
+.B \fB\&.spool_keep\fP
+Spool files each \fIclient\fP keeps once they are stored at \fBtask.output\fP (default: none,
+every spool file is kept).
+.sp
+A number of tasks: once a task\(aqs results have been handed to the \fIserver\fP, the \fIclient\fP
+keeps the spool files of the newest this many such tasks and removes older ones, each only
+when its stored copy exists. \fB0\fP removes each task\(aqs spool files as soon as its results
+are handed over. Spool files are never removed without a \fBtask.output\fP destination, since
+the spool is then the only copy. The count is per \fIclient\fP process; files a \fIclient\fP still
+keeps when it exits stay. See \fI\%Captured Output\fP\&.
 .UNINDENT
 .TP
 .B \fB[ssh]\fP
@@ -4191,6 +4259,9 @@ Absolute file path where standard output is directed (if defined).
 .TP
 .B \fBTASK_ERRPATH\fP
 Absolute file path where standard error is directed (if defined).
+.TP
+.B \fBTASK_CSVPATH\fP
+Absolute file path where resource metrics are written (if defined).
 .TP
 .B \fBTASK_SLOT\fP
 Zero\-based execution slot of the task\(aqs executor (\fB0 .. N\-1\fP for a client
