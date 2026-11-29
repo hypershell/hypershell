@@ -56,8 +56,10 @@ finds it from the task row alone, wherever the task ran.
 - **R2** — The destination SHALL be set by configuration (a URL template key) or by `-o/--output`
   given with `--capture` on `hs client`, `hs cluster` and `hs relay`, the option winning. A command
   that launches clients SHALL hand them the destination as `--capture -o <destination>`, so a client
-  too old to take it fails at launch. It SHALL default to today's behaviour: with capture off nothing
-  is written; with `--capture` and no destination set, output lands under `<lib>/task/` as `file://`.
+  too old to take it fails at launch. A destination set by configuration SHALL turn capture on, unless
+  the command line asks for the merged stream (`-o` or `-e` without `--capture`). With no destination
+  configured it SHALL default to today's behaviour: with capture off nothing is written; with
+  `--capture` and no destination set, output lands under `<lib>/task/` as `file://`.
   *(Amended by the maintainer, 2026-11-29: it read "SHALL reach launched clients and relay site
   clients through configuration rather than new options".)*
 - **R3** — `file://` SHALL shard its directory so that no directory holds more than a bounded number
@@ -140,9 +142,12 @@ finds it from the task row alone, wherever the task ran.
   `hs relay` gains `--capture` and `-o/--output` with the same meaning; it has no merged stream, so
   its `-o` needs `--capture` (maintainer, 2026-11-29). The wider audit of `hs relay`'s options is the
   `relay-cli-parity` seed.
-- **Q:** Does a relay still capture when only configuration names a destination? — **A:** Yes, as
-  planned (D8): `task.output` set for a relay turns its site clients' capture on, so a relay can be
-  described by configuration alone, which the guides recommend (foreman, 2026-11-29).
+- **Q:** Does a destination in configuration turn capture on? — **A:** Yes, on `hs client`,
+  `hs cluster` and `hs relay` alike, with no `--capture` needed, so a deployment can be described by
+  configuration alone, which the guides recommend. The command line still wins: `--capture -o` names
+  another destination, and `-o` or `-e` without `--capture` is the merged stream with capture off. A
+  bad configured destination exits 3 wherever it applies (maintainer, 2026-11-29; it extends plan D8,
+  which applied to relays only).
 - **Q:** With capture off, where do `TASK_OUTPATH`, `TASK_ERRPATH` and `TASK_CSVPATH` point? —
   **A:** At the flat pre-2.10 paths under `<lib>/task/`, as on 2.9, so a task that writes them itself
   still works and nothing new is written; only captured files are sharded (maintainer, 2026-11-29,
