@@ -3,10 +3,10 @@ slug: autoscaling-cluster-ignores-usr1
 title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
-status: in_progress
+status: in_review
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
-current_phase: P4
+current_phase: done
 last_updated: '2026-11-29'
 phases:
 - id: P1
@@ -56,7 +56,7 @@ phases:
     && uv run sphinx-build -W -q docs docs/_build
 - id: P4
   name: Idle relays are retired once the server drains (C1)
-  status: pending
+  status: done
   satisfies:
   - R6
   - R7
@@ -87,7 +87,7 @@ makes one atomic code+state commit.
 - **Authoritative design:** [`PLAN.md`](PLAN.md).
 - **Backing research:** [`research/00-digest.md`](research/00-digest.md) + two briefs.
 
-**Gate before build.** GOAL C1 to C4 are open for the foreman. P1 does not depend on any of them
+**Gate before build.** GOAL C1 to C4 were ruled by the foreman before build (b5bcaae8), all as proposed; R7 names one `relay.heartrate` period. The rest of this paragraph is the planning note. P1 does not depend on any of them
 except C3 (its last step, the wait for launched clients); P2 is C2; P4 is C1; the docs wording of
 the bound is C4. A ruling other than the GOAL's proposal amends that phase here before it is built.
 
@@ -216,21 +216,40 @@ its relays are gone, or at once if none ever connected (PLAN 2.4).
 **Goal:** a relay holding no site client at the signal ends through its retirement path, so the
 server exits 0 within one relay heartbeat period plus 10 s (PLAN 2.5).
 
-- [ ] `TopologyPublisherState.DRAIN` with an `actions` entry: every period, snapshot the registry,
+- [x] `TopologyPublisherState.DRAIN` with an `actions` entry: every period, snapshot the registry,
       find idle instances (every identity `clients == 0`; a record without an instance key stands
       alone), republish the last topology with the same version, entries and `checks`, and
       `retired` extended by their identities. Ends only by `halt()`.
-- [ ] `docs/_include/signals.rst`: the relay part of the bound (one `relay.heartrate` period).
-- [ ] Tests: unit — DRAIN retires exactly the idle instances, never part of one, and never changes
+- [x] `docs/_include/signals.rst`: the relay part of the bound (one `relay.heartrate` period).
+- [x] Tests: unit — DRAIN retires exactly the idle instances, never part of one, and never changes
       version or entries; integration — `hs server --autoscaling` with an idle `hs relay`
       (`--launcher true`, as `tests/test_relay_fsm.py::start_relay`), SIGUSR1 to the server: the
       relay exits 0, then the server exits 0 within the bound.
-- [ ] If the retired relay does not exit 0, STOP and report to the foreman (a relay change is out
+- [x] If the retired relay does not exit 0, STOP and report to the foreman (a relay change is out
       of scope).
 - **Verify:** `uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py tests/test_relay_fsm.py && uv run sphinx-build -W -q docs docs/_build`;
   CLI drive: research 02 probe.
 - **Touches:** `src/hypershell/cluster/topology.py`, `docs/_include/signals.rst`,
   `tests/test_autoscale_drain.py`.
+- **Build notes (2026-11-29) — amendment:**
+  - **DRAIN passes every `DRAIN_INTERVAL` (1 s), not every autoscale period.** PLAN 2.5 said "the
+    same `wait_check`"; with `hs server`'s default period of 60 s a relay that turns idle during the
+    drain would wait up to a period to be named, a term R7's bound does not have. A pass is an
+    in-memory registry snapshot, and the topology is republished only when the retired set grows,
+    so the faster pass costs nothing on the wire. The first pass runs as soon as the signal is seen.
+  - The pass builds on the dispatcher's published topology (the server publishes `:0` before the
+    first check), keeps version, entries and `checks`, and keeps every identity once named;
+    superseded relays (`retired_identities`) stay named as before. A new pure function,
+    `idle_identities`, groups records per (site, instance); a record with no instance key stands
+    alone. Each newly named relay is logged once at INFO, `Relay <instance> on <host> retired at
+    site <site> (no site client while the server drains)`.
+  - A signalled publisher still alive once the server ends is halted quietly (P3 note).
+  - The retired relay exits 0 (integration test and CLI drive), so no relay change is needed. Its
+    own log reads `Superseded at site … by a newer relay - retiring` (PLAN §5, cosmetic).
+  - CLI drive (research 02 probe, one idle `hs relay --launcher true`): server exit 0 in **9.6 s and
+    10.2 s** from SIGUSR1 (two runs; one `relay.heartrate` period), relay exit 0 at the same moment;
+    with no relay, exit 0 in **1.6 s**.
+  - Docs: `signals.rst` now names one `relay.heartrate` period in the bound, as R7 does.
 
 ---
 

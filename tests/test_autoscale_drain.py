@@ -9,7 +9,8 @@ is launched after it. The cluster joins its autoscaler and its server together, 
 own drain (scheduling ends, connected clients finish what they hold and are told to shut down) is
 what ends the process, and once it has ended the clients the cluster launched are waited on for a
 bounded time, never terminated. The server autoscaling with relay sites publishes no new targets
-after the signal, and is joined with its publisher the same way.
+after the signal, and is joined with its publisher the same way; a relay with no site client never
+asks for work, so it never hears the shutdown, and is named retired on the topology instead.
 """
 
 
@@ -20,9 +21,11 @@ from typing import Any, Dict, List, Optional, Tuple, Final
 # Standard libs
 import os
 import re
+import json
 import sys
 import time
 import signal
+import socket
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -37,10 +40,11 @@ import hypershell.core.signal
 from tests.conftest import free_port
 from tests.test_zone_autoscale import FakeProc, FakeLaunch
 from hypershell.core.dispatch import Dispatcher
-from hypershell.core.topology import SiteRegistry
+from hypershell.core.topology import Bounds, Entry, SiteRegistry, Topology, request_text
 from hypershell.cluster import remote, watch, topology as topology_module
 from hypershell.cluster.remote import AutoScaler, AutoScalerPhase, AutoScalerState, AutoScalingCluster
-from hypershell.cluster.topology import TopologyPublisher, TopologyPublisherState
+from hypershell.cluster.topology import (TopologyPublisher, TopologyPublisherState, TopologyPublisherThread,
+                                         idle_identities)
 from hypershell.cluster.demand import ZoneRef
 
 
@@ -383,7 +387,7 @@ class TestPublisherSignal:
         machine = publisher_on(SiteRegistry(), dispatcher)
         monkeypatch.setattr(topology_module, 'read_zone_loads', lambda *args, **kwargs: pytest.fail('planned'))
         received(monkeypatch, signum)
-        assert machine.check() is not TopologyPublisherState.PUBLISH
+        assert machine.check() is TopologyPublisherState.DRAIN
         assert dispatcher.published is None and machine.checks == 0 and machine.signalled
 
     def test_wait_ends_its_wait_and_logs_once(self, monkeypatch: MonkeyPatch, caplog) -> None:
@@ -391,7 +395,7 @@ class TestPublisherSignal:
         received(monkeypatch, signal.SIGUSR2)
         with caplog.at_level('INFO', logger='hypershell.cluster'):
             for _ in range(3):
-                assert machine.wait() is not TopologyPublisherState.WAIT
+                assert machine.wait() is TopologyPublisherState.DRAIN
         stops = [r.getMessage() for r in caplog.records if r.getMessage().startswith('Autoscale stop')]
         assert stops == ['Autoscale stop (SIGUSR2: publishing no new targets)']
 
@@ -429,3 +433,148 @@ def test_server_with_no_relay_ever_connected_exits(temp_site: Path, signum: int)
     assert elapsed <= DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
     assert f'Autoscale stop ({signal.Signals(signum).name}: publishing no new targets)' in log_text
     assert 'No relay ever connected - stopping server' in log_text
+
+
+
+# --- Idle relays are retired while the server drains ----------------------------------------------------
+
+
+BOUNDS: Final[Bounds] = Bounds(min=0, max=3, init=0)
+
+RELAY_HEARTRATE: Final[float] = 10
+"""Seconds between a relay's beats upstream (`relay.heartrate`, by default); it reads the topology after each."""
+
+
+def relay(registry: SiteRegistry, name: str, instance: Optional[str], site: str = 'A', **clients: int) -> None:
+    """Record relay `name` at `site` with one identity per zone in `clients`, each advertising its launched count."""
+    for zone, count in clients.items():
+        registry.record(f'{name}-{zone}', site=site, zone=zone, bounds=BOUNDS, clients=count, host=f'h-{name}',
+                        instance=instance)
+
+
+def reply(dispatcher: Dispatcher, *identities: str) -> Dict[str, Any]:
+    """The reply a relay with `identities` reads."""
+    return json.loads(dispatcher.topology(request_text('A', list(identities))))
+
+
+@mark.unit
+def test_idle_identities_names_whole_relays_only() -> None:
+    """A relay is idle only when every identity of it advertises no client; a record with no instance key stands alone."""
+    registry = SiteRegistry()
+    relay(registry, 'a', 'i1', cpu=0, highmem=0)
+    relay(registry, 'b', 'i2', cpu=1, highmem=0)
+    relay(registry, 'c', 'i3', site='B', cpu=0)
+    relay(registry, 'd', None, cpu=0)
+    relay(registry, 'e', None, gpu=2)
+    assert idle_identities(registry.snapshot()) == frozenset({'a-cpu', 'a-highmem', 'c-cpu', 'd-cpu'})
+
+
+@mark.unit
+def test_drain_retires_idle_relays_under_the_same_version(monkeypatch: MonkeyPatch, caplog) -> None:
+    """Each pass names the relays with no site client as retired, never part of one, and never changes the plan."""
+    monkeypatch.setattr(topology_module, 'DRAIN_INTERVAL', 0)
+    registry = SiteRegistry()
+    relay(registry, 'a', 'i1', cpu=0, highmem=0)
+    relay(registry, 'b', 'i2', cpu=1, highmem=0)
+    dispatcher = Dispatcher()
+    entries = {'a-cpu': Entry('cpu', 0, 0), 'b-cpu': Entry('cpu', 1, 1), 'b-highmem': Entry('highmem', 0, 0)}
+    dispatcher.publish(Topology('server:3', dict(entries), checks=7))
+    machine = publisher_on(registry, dispatcher)
+    received(monkeypatch, signal.SIGUSR1)
+    with caplog.at_level('INFO', logger='hypershell.cluster'):
+        assert machine.wait() is TopologyPublisherState.DRAIN
+        assert machine.drain() is TopologyPublisherState.DRAIN
+        published = dispatcher.published
+        assert (published.version, dict(published.entries), published.checks) == ('server:3', entries, 7)
+        assert published.retired == frozenset({'a-cpu', 'a-highmem'})
+        assert reply(dispatcher, 'a-cpu', 'a-highmem')['retired'] is True
+        assert 'retired' not in reply(dispatcher, 'b-cpu', 'b-highmem')
+        assert machine.drain() is TopologyPublisherState.DRAIN
+        assert dispatcher.published is published  # Nothing new to name: not published again.
+        relay(registry, 'b', 'i2', cpu=0)  # Its site client has finished.
+        assert machine.drain() is TopologyPublisherState.DRAIN
+    published = dispatcher.published
+    assert (published.version, dict(published.entries), published.checks) == ('server:3', entries, 7)
+    assert published.retired == frozenset({'a-cpu', 'a-highmem', 'b-cpu', 'b-highmem'})
+    notes = [r.getMessage() for r in caplog.records if 'retired at site' in r.getMessage()]
+    assert notes == ['Relay i1 on h-a retired at site A (no site client while the server drains)',
+                     'Relay i2 on h-b retired at site A (no site client while the server drains)']
+
+
+@mark.unit
+def test_drain_publishes_nothing_before_the_first_topology(monkeypatch: MonkeyPatch) -> None:
+    """With nothing published yet, a pass has no plan to mark and publishes nothing."""
+    monkeypatch.setattr(topology_module, 'DRAIN_INTERVAL', 0)
+    registry = SiteRegistry()
+    relay(registry, 'a', 'i1', cpu=0)
+    dispatcher = Dispatcher()
+    machine = publisher_on(registry, dispatcher)
+    received(monkeypatch, signal.SIGUSR1)
+    assert machine.drain() is TopologyPublisherState.DRAIN
+    assert dispatcher.published is None
+
+
+@mark.unit
+def test_drain_ends_only_when_halted(monkeypatch: MonkeyPatch) -> None:
+    """The draining publisher's thread keeps passing until it is halted, then ends within one pass."""
+    registry = SiteRegistry()
+    dispatcher = Dispatcher()
+    dispatcher.publish(Topology('server:0', {}))
+    received(monkeypatch, signal.SIGUSR1)
+    thread = TopologyPublisherThread(dispatcher, registry, policy='fixed', period=3600)
+    thread.machine.state = TopologyPublisherState.WAIT
+    thread.start()
+    time.sleep(1.5)
+    assert thread.is_alive() and thread.machine.state is TopologyPublisherState.DRAIN
+    started = time.monotonic()
+    thread.machine.halt()
+    thread.join(timeout=5)
+    assert not thread.is_alive() and time.monotonic() - started < 3
+
+
+def start_relay(site: Path, port: int) -> Tuple[subprocess.Popen, Path]:
+    """Start `hs relay` against the server on loopback `port`, in its own session and site.
+
+    Its one site client is launched through `true`, which exits at once: the relay never holds a site client.
+    """
+    relay_site = site / 'relay-site'
+    relay_site.mkdir(exist_ok=True)
+    log_path = site / 'relay.log'
+    env = {**hs_env(), 'HYPERSHELL_SITE': str(relay_site), 'HYPERSHELL_RELAY_UPSTREAM_AUTH': AUTH}
+    env.pop('HYPERSHELL_DATABASE_FILE', None)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((ADDRESS, 0))
+        local_port = sock.getsockname()[1]
+    with open(log_path, mode='w') as stream:
+        proc = subprocess.Popen([HS, 'relay', '--bind', ADDRESS, '--port', str(local_port), '-H', ADDRESS,
+                                 '-p', str(port), '--no-tls', '-N', '1', '--launcher', 'true'],
+                                cwd=relay_site, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=stream, start_new_session=True)
+    return proc, log_path
+
+
+@mark.integration
+def test_server_with_an_idle_relay_retires_it_and_exits(temp_site: Path) -> None:
+    """A relay with no site client is retired on the signal and ends 0; the server then exits 0 within its bound."""
+    site = Path(temp_site)
+    server, server_log, port = start_server(site)
+    relay_proc = None
+    try:
+        relay_proc, relay_log = start_relay(site, port)
+        assert until(lambda: '(1 relay identities)' in server_log.read_text() or relay_proc.poll() is not None), \
+            server_log.read_text()[-4000:] + relay_log.read_text()[-4000:]
+        assert relay_proc.poll() is None, relay_log.read_text()[-4000:]
+        status, elapsed = signal_and_wait(server, signal.SIGUSR1, server_log)
+        relay_status = relay_proc.wait(timeout=EXIT_TIMEOUT)
+    finally:
+        kill_group(server)
+        if relay_proc is not None:
+            kill_group(relay_proc)
+    server_text, relay_text = server_log.read_text(), relay_log.read_text()
+    assert status == exit_status.success, server_text[-4000:]
+    assert relay_status == exit_status.success, relay_text[-4000:]
+    assert elapsed <= RELAY_HEARTRATE + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + server_text[-4000:]
+    assert 'Autoscale stop (SIGUSR1: publishing no new targets)' in server_text
+    assert '(no site client while the server drains)' in server_text
+    assert 'No relay ever connected' not in server_text
+    assert 'Upstream heartbeat - final' in relay_text
