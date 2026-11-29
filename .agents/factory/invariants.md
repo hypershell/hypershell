@@ -259,8 +259,14 @@ subsystems.
 - `'<auto>'` TLS materials only work single-host / shared FS; cert/key are **not** forwarded to
   launched clients (only `--no-tls` is propagated).
 
-## 10. Configuration
+## 10. Configuration and the command line
 
+- **The command-line interface is an invariant** (maintainer, 2026-11-29). A change to any
+  command's options or arguments (adding, removing or renaming one, or changing its meaning,
+  default, or the combinations it accepts or refuses) needs the maintainer's explicit, dated
+  approval in the cycle's GOAL Clarifications (or the fix's seed). An unapproved CLI change is a
+  CRITICAL finding. A launched client is given the options of the launching release (no option
+  floor); a client too old for one fails at launch rather than silently ignoring it.
 - `config` is built **once at import** — an effectively immutable per-process singleton. `hs config
   set` writes disk but does **not** mutate the live singleton (needs restart).
 - **Every numeric key is checked at load** (`check_settings`, inside the import-time `try`, before
@@ -308,11 +314,9 @@ subsystems.
   The key is never in a launched argv — environment (`HYPERSHELL_SERVER_AUTH`) for launcher modes,
   ssh's stdin (forced `-T`, bare `-n` dropped) for `--ssh`, whose `--env` exports are built from
   the variables by name (`ssh_env_exports()`: every key variable dropped first by
-  `is_key_variable()`, every value `shlex.quote`d), never by filtering words — and only options a
-  2.9.0a4 client accepts may be emitted (the option floor, a contract test; the oldest client that
-  can connect is 2.9.0a10); the one sanctioned bend is a fractional
-  `-R` rate (`plain_rate`: a whole rate is an integer word, a fraction a plain decimal that needs a
-  client of 2.9.0 or later). The Open MPI forwarding
+  `is_key_variable()`, every value `shlex.quote`d), never by filtering words — and every option it emits is one
+  this release's `hs client` accepts (a contract test; no option floor for older clients, §10).
+  The Open MPI forwarding
   (`OMPI_MCA_mca_base_env_list`, or `-x` beside a
   user's own `-x`/`--x`) is for Open MPI launchers only (`is_mpi_launcher()`: the first word, by
   base name; never `srun mpirun`). The client strips the key variable and its Open MPI entry from

@@ -43,6 +43,13 @@ Console entry points (`pyproject.toml [project.scripts]`): **`hs`** → `hypersh
   generation line.
 - **Version is single-sourced from `pyproject.toml`** (`hypershell.__version__` reads it).
   Never hardcode a version elsewhere.
+- **The command-line interface is an invariant** (maintainer, 2026-11-29). Any change to a
+  command's options or arguments needs the maintainer's explicit approval, recorded with its date
+  in the cycle's GOAL Clarifications (or the fix's seed) before it is built. That covers adding,
+  removing or renaming one, and changing its meaning, its default, or the combinations it accepts
+  or refuses. A launched client is given the options of the launching release; there is no option
+  floor. A client too old for an option it is given fails at launch (the cluster exits 5) rather
+  than silently ignoring what was asked.
 - A feature/CLI change is expected to update, in the **same commit**, the affected
   `docs/_include/*.rst` help snippets and the shell completions under `share/`.
 - A **user-visible** change also updates, in the same commit, the prose page that describes it,
@@ -505,10 +512,9 @@ seen they steer every polling FSM toward shutdown. **Do not add stray `reset_sig
 - **`cluster/launch.py` `client_launch()` is the one client-invocation builder** for every
   mode that starts clients as processes (`RemoteCluster`, `AutoScalingCluster`, `SSHCluster`):
   it owns the shared client options and the key handoff, so a change to launched-client
-  arguments goes there (and only options a 2.9.0a4 client accepts may be emitted, the option
-  floor; a contract test pins this, though the oldest client that can connect is 2.9.0a10). One value is a sanctioned exception: `plain_rate` emits a whole `-R` rate as an
-  integer word, which a 2.9.0a4 client reads, and a fractional one as a plain decimal, which needs
-  a client of 2.9.0 or later. `LocalCluster` runs its clients in-process and builds no argv. In JSON
+  arguments goes there. It emits the options of this release, every one of them accepted by this
+  release's `hs client` (a contract test pins this); there is no option floor for older clients
+  (the CLI ruling, 2026-11-29). `LocalCluster` runs its clients in-process and builds no argv. In JSON
   mode, clients must be sent `DEFAULT_TEMPLATE` (never the user template) to avoid double
   expansion. Every launch mode, and a relay's site clients, tells its clients the address
   `cluster/launch.py::advertised_host` gives: `--advertise`/`server.advertise` when given (remote

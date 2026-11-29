@@ -53,10 +53,13 @@ finds it from the task row alone, wherever the task ran.
 
 - **R1** — `core.io` SHALL define a destination interface (put, open, exists, delete) and a scheme
   registry, and `TaskExecutor` SHALL reach output storage only through it.
-- **R2** — The destination SHALL be set by configuration (a URL template key), SHALL reach launched
-  clients and relay site clients through configuration rather than new options, and SHALL default to
-  today's behaviour: with capture off nothing is written; with `--capture` and no destination set,
-  output lands under `<lib>/task/` as `file://`.
+- **R2** — The destination SHALL be set by configuration (a URL template key) or by `-o/--output`
+  given with `--capture` on `hs client`, `hs cluster` and `hs relay`, the option winning. A command
+  that launches clients SHALL hand them the destination as `--capture -o <destination>`, so a client
+  too old to take it fails at launch. It SHALL default to today's behaviour: with capture off nothing
+  is written; with `--capture` and no destination set, output lands under `<lib>/task/` as `file://`.
+  *(Amended by the maintainer, 2026-11-29: it read "SHALL reach launched clients and relay site
+  clients through configuration rather than new options".)*
 - **R3** — `file://` SHALL shard its directory so that no directory holds more than a bounded number
   of entries, and retrieval SHALL still read the flat paths written before 2.10.
 - **R4** — WHEN a task finishes under `s3://`, the client SHALL upload from the spool, record the URI
@@ -69,8 +72,9 @@ finds it from the task row alone, wherever the task ran.
 - **R6** — A client SHALL delete a spooled file only after its push is recorded, and SHALL never
   delete the only full copy. Under `file://` the spool retention SHALL follow an age or count policy
   set by configuration, like the log handler's `keep`. The default SHALL keep everything, as today.
-- **R7** — A relay SHALL pass the output destination to its site clients by configuration, so an
-  upstream `hs info` reaches output that ran at a site under `s3://`.
+- **R7** — A relay SHALL take its destination from `--capture -o` or from configuration and SHALL
+  pass it to its site clients as options, so an upstream `hs info` reaches output that ran at a site
+  under `s3://`. *(Amended by the maintainer, 2026-11-29: it read "by configuration".)*
 - **R8** — The locator SHALL live in the existing `outpath`/`errpath`/`csvpath` columns; there SHALL
   be no schema change and no change to the queue's wire format, and a 2.9 peer's rows SHALL read
   unchanged.
@@ -125,6 +129,24 @@ finds it from the task row alone, wherever the task ran.
 - **Q:** Where does the push run? — **A:** In the executor, as a `PUT_OUTPUT` state after the task's
   resources are released (turso P5's placement), not a separate pusher thread; revisit if uploads
   measurably cost throughput (foreman, 2026-11-27, at plan, PLAN D1).
+- **Q:** How does the destination reach launched clients? — **A:** As options,
+  `--capture -o <destination>`. The launch contract that allowed launched clients no new options is
+  retired by the CLI ruling (`AGENTS.md`, working rules): a client too old for an option fails at
+  launch rather than silently dropping what was asked. A launch no longer hands over
+  `HYPERSHELL_TASK_OUTPUT` (maintainer, 2026-11-29, at review cycle 2).
+- **Q:** Which CLI changes are approved for this cycle? — **A:** `-o/--output` given with `--capture`
+  names the destination on `hs client` and `hs cluster` (every mode); today the pair is refused.
+  Without `--capture`, `-o` stays the merged output stream; `-e` with `--capture` stays refused.
+  `hs relay` gains `--capture` and `-o/--output` with the same meaning; it has no merged stream, so
+  its `-o` needs `--capture` (maintainer, 2026-11-29). The wider audit of `hs relay`'s options is the
+  `relay-cli-parity` seed.
+- **Q:** Does a relay still capture when only configuration names a destination? — **A:** Yes, as
+  planned (D8): `task.output` set for a relay turns its site clients' capture on, so a relay can be
+  described by configuration alone, which the guides recommend (foreman, 2026-11-29).
+- **Q:** With capture off, where do `TASK_OUTPATH`, `TASK_ERRPATH` and `TASK_CSVPATH` point? —
+  **A:** At the flat pre-2.10 paths under `<lib>/task/`, as on 2.9, so a task that writes them itself
+  still works and nothing new is written; only captured files are sharded (maintainer, 2026-11-29,
+  review cycle 2, N2).
 
 ## Related materials
 
@@ -134,5 +156,5 @@ finds it from the task row alone, wherever the task ran.
 - `src/hypershell/client.py` (`task_env`, `TaskExecutor.start_task`), `src/hypershell/task.py`
   (`hs info --stdout`), `src/hypershell/core/remote.py`, `src/hypershell/relay/site.py`,
   `src/hypershell/core/logging.py` (rotation, `keep`), `data/model.py` (`outpath`, `revert_columns`)
-- Related seeds: `client-io-hygiene`, `output-interleaving-line-atomic`, `task-output-bundles`,
+- Related seeds: `client-server-version-alignment`, `relay-cli-parity`, `client-io-hygiene`, `output-interleaving-line-atomic`, `task-output-bundles`,
   `task-output-stored`, `run-srun-semantics`
