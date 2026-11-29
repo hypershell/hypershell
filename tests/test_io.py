@@ -329,6 +329,35 @@ def test_configured_destination() -> None:
 
 
 @mark.unit
+def test_configured_destination_variants(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`task.output_env` and `task.output_eval` resolve as for any setting; a refusal names the form given."""
+    from cmdkit.config import ConfigurationError
+    default = {'task': {'output': '<none>'}}
+    monkeypatch.setenv('CAMPAIGN_OUTPUT', 's3://bkt/run/')
+    given = Configuration(default=default, env={'task': {'output_env': 'CAMPAIGN_OUTPUT'}})
+    assert output_io.configured_destination(given) == 's3://bkt/run/'
+    given = Configuration(default=default, env={'task': {'output_eval': 'echo file:///scratch/run'}})
+    assert output_io.configured_destination(given) == 'file:///scratch/run'
+    monkeypatch.setenv('CAMPAIGN_OUTPUT', 'ftp://nope/')
+    given = Configuration(default=default, env={'task': {'output_env': 'CAMPAIGN_OUTPUT'}})
+    with pytest.raises(ConfigurationError, match=r'^Bad task.output destination \(from: HYPERSHELL_TASK_OUTPUT_ENV\)'):
+        output_io.configured_destination(given)
+    monkeypatch.delenv('CAMPAIGN_OUTPUT')
+    with pytest.raises(ConfigurationError, match=r'^task.output_env names CAMPAIGN_OUTPUT, which is not set'):
+        output_io.configured_destination(given)
+
+
+@mark.unit
+def test_prepare_spool(tmp_path: Path) -> None:
+    """The task's shard directory is made (again harmlessly), and is the one its spool paths name."""
+    task_id = 'abcdef0123456789'
+    for _ in range(2):
+        directory = output_io.prepare_spool(task_id, root=str(tmp_path))
+        assert Path(directory).is_dir()
+    assert directory == os.path.dirname(output_io.spool_path(task_id, 'out', root=str(tmp_path)))
+
+
+@mark.unit
 @mark.parametrize('value, message', [
     ('ftp://nope/', 'No backend for scheme "ftp://"'),
     ('scratch/out', 'must begin with a scheme'),

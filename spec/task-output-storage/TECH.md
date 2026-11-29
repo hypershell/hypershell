@@ -3,11 +3,11 @@ slug: task-output-storage
 title: 'Captured output for millions of tasks: one I/O layer, destinations by URL'
 kind: feature
 appetite: big
-status: blocked
+status: in_review
 branch: feature/task-output-storage
 base: develop
 current_phase: done
-last_updated: '2026-11-28'
+last_updated: '2026-11-29'
 phases:
 - id: P1
   name: 'core.io with file:// end to end: sharded spool, row-locator retrieval, binary-safe'
@@ -100,8 +100,7 @@ phases:
 review:
   last_reviewed_commit: 7773d6d496c1e7499002f9c6e42ceb26be144cb1
   verdict: changes-requested
-  blocked_reason: 'review cycle 1: F1 output_env ignored, F2 TASK_OUTPATH shard dir
-    missing without capture (client.py, human gate)'
+  blocked_reason: ''
   cycle: 1
 ---
 # TECH.md — Captured output for millions of tasks: one I/O layer, destinations by URL
@@ -201,6 +200,17 @@ spool is the output (PLAN D5).
   landed here with the `file` backend's `check` (P2 wires it to the key). `hs run` gained the
   `SSHException` mapping beside `hs info`. `TASK_CSVPATH` was missing from the task-environment
   docs and is now listed. `hs info --stderr` writes to <stderr> as before.
+- [x] **Review cycle 1 · F2 — `$TASK_OUTPATH` without `--capture` names a missing directory.**
+      `core.io.prepare_spool(task_id, root=None)` makes the task's shard directory (`exist_ok`, one
+      `makedirs` per task) and `TaskExecutor.start_task` calls it right after `task_env()`, whether
+      or not the client captures; `task_env()` stays a pure builder (unit tests call it outside a
+      site). A directory that cannot be made is logged at DEBUG and left to the task, as an
+      unwritable spool root was on develop. Regression test
+      `test_task_writes_its_spool_path_without_capture` (fails without the fix: exit_status 1);
+      `test_no_capture_records_no_paths` now asserts no spooled *files* (empty shard directories
+      are expected).
+- *As built (review cycle 1):* the maintainer signed off on 2026-11-29 on remediating F2 in
+  `client.py` (the human gate REVIEW.md raised for high-blast-radius core).
 - **Verify:** `uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_client.py tests/test_task_wire.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh" file`.
 - **Touches:** `src/hypershell/core/io/`, `src/hypershell/core/remote.py`, `src/hypershell/client.py`,
   `src/hypershell/task.py`, `tests/`, `docs/`.
@@ -246,6 +256,16 @@ at start, and launched clients receive the destination by environment (PLAN D1, 
   itself, so only the launching clusters (`RemoteCluster`, `AutoScalingCluster`, `SSHCluster`) take
   it, and pass it on only when `capture or monitor`. `ompi_env_list(*extra)` names the destination
   after the key; with a user `-x`, a second `-x HYPERSHELL_TASK_OUTPUT` follows the key's.
+- [x] **Review cycle 1 · F1 — `task.output_env` / `task.output_eval` were ignored.**
+      `configured_destination()` and `configured_spool_keep()` read their key through
+      `core.io._task_setting()`, by attribute on the merged `[task]` table, so the `_env` and
+      `_eval` forms resolve as `_resolved()` in `core.config` does; an unset variable or failing
+      command is a `ConfigurationError` naming the form and its source, and the exit-3 refusal
+      blames the form given (`from: HYPERSHELL_TASK_OUTPUT_ENV`). The relay reads its destination
+      through `configured_destination()`, so it is fixed with it. Tests:
+      `test_configured_destination_variants`, `test_output_by_variable_or_command` (both forms, end
+      to end through `hs cluster --capture`), `test_configured_spool_keep_variants`,
+      `test_relay_output_by_variable_reaches_site_clients`.
 - **Verify:** `uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_table.py tests/test_env_config.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh" destination`.
 - **Touches:** `src/hypershell/core/{config,config_schema}.py`, `src/hypershell/core/io/`,
   `src/hypershell/client.py`, `src/hypershell/cluster/{__init__,launch,local,remote,ssh}.py`,
@@ -369,6 +389,16 @@ as one story, marked for 2.10.0, and the build passes with `-W`.
   `docs/cli/task_run.rst` takes the 2.10.0 marker beside the `task_run_desc.rst` include. The man
   pages in `share/man/` still carry the old `hs run` sentence: they are regenerated at release, not
   per commit. The docs build binds a socket (`sphinx_sitemap`), so it runs outside a sandbox.
+- [x] **Review cycle 1 · F3/F4/F5 (docs).** F3: the `.output` reference entry says `file://`
+      copies are sharded and S3 keys are `<prefix>/<id>.<ext>`, as `config.rst` does. F4: `AGENTS.md`
+      and `.agents/factory/invariants.md` give the client's shutdown order as scheduler → executors
+      → collector → spool keeper → heartbeat, the keeper after the collector because it needs the
+      collector's last recorded report. F5: `docs/security.rst` no longer advises write-only access
+      (clients need `s3:PutObject` and `s3:GetObject`; `HeadObject` needs `s3:GetObject`, and with
+      write access alone the keeper keeps every file and warns), and the retention paragraph of
+      `config.rst` says so where it recommends `spool_keep = 0` under `s3://`.
+- *As built (review cycle 1):* F5 ruled by the maintainer on 2026-11-29: the keeper keeps its
+  existence check before deleting (it fails safe), and the finding is resolved in the docs.
 - **Verify:** `uv run --python 3.12 --group docs sphinx-build -W --keep-going -q -E -b html docs docs/_build/html && uv run pytest -v tests/test_io.py tests/test_io_s3.py tests/test_capture.py tests/test_spool_keep.py tests/test_relay_output.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_docs.py tests/test_completions.py`.
 - **Touches:** `docs/`, `AGENTS.md`.
 

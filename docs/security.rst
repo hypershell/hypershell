@@ -581,8 +581,12 @@ Two *HyperShell* features rely on SSH:
    ``s3://`` destination is read from the store, not over SSH: access to it is governed by the
    store's credentials, which come from the standard AWS configuration (environment variables,
    profiles, the shared configuration and credentials files) and are never kept in *HyperShell*'s
-   own configuration. Grant clients write access and readers read access to the destination
-   only; the bucket's own policy governs who else can read the output.
+   own configuration. Grant clients ``s3:PutObject`` and ``s3:GetObject`` on the destination,
+   and readers ``s3:GetObject``; the bucket's own policy governs who else can read the output.
+   Clients need read access as well as write: before removing a spool file under
+   ``task.spool_keep``, a client confirms that its stored copy exists, a ``HeadObject`` request
+   that S3 allows only with ``s3:GetObject``. A client with write access alone keeps every spool
+   file and logs a warning for each.
 
 Security for these paths is provided entirely by SSH itself — host key verification, key
 rotation, ``authorized_keys`` policy, ``StrictHostKeyChecking``, and so on. *HyperShell*

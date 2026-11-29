@@ -247,7 +247,10 @@ A spool file is removed only when all of these hold: the task's file was stored 
 than the spool itself, the client has handed the task's results (with the stored location) to the
 server, and the stored copy exists at that moment. With ``0``, each task's spool files go as soon as
 its results are handed over: the usual choice under ``s3://``, where the spool is only a staging
-area. Without a destination the spool is the output, and nothing is ever removed.
+area. Confirming the copy is a ``HeadObject`` request, which needs ``s3:GetObject`` as well as the
+``s3:PutObject`` the upload needs; a client with write access alone keeps every spool file and logs
+a warning for each (see :ref:`security <security>`). Without a destination the spool is the output,
+and nothing is ever removed.
 
 The count is kept by each client process: a client that exits leaves the files it still keeps, and
 a file whose upload failed stays, since its task records the spool path. A client launched by

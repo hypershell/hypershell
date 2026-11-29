@@ -811,8 +811,10 @@
         Destination for captured task output (default: none, output stays in the client's spool).
 
         A URL template naming a directory or prefix, such as ``file:///scratch/run/{group}/``, a
-        plain absolute path, or ``s3://bucket/prefix/`` (the ``s3`` extra). With ``--capture`` or ``--monitor``, each finished task's files are
-        stored under it, sharded by task id, and the task records where they went. The template
+        plain absolute path, or ``s3://bucket/prefix/`` (the ``s3`` extra). With ``--capture`` or
+        ``--monitor``, each finished task's files are stored under it, and the task records where
+        they went: under ``file://`` sharded by task id as in the spool, under ``s3://`` as
+        ``<prefix>/<id>.out``, ``.err`` and ``.csv``. The template
         takes the task's arguments as a command template does, with ``{id}``, ``{attempt}``,
         ``{group}``, ``{client_host}``, ``{slot}`` and ``{slot_count}`` as named fields. A value
         that does not begin with a known scheme or ``/`` stops the command before it starts (exit

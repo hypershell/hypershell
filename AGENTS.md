@@ -342,8 +342,9 @@ Long-running work runs in **daemon threads** (`core/thread.py`) driving **state 
 - Shut down with `stop(wait=True)` so `join()` re-raises captured thread exceptions.
 
 **Shutdown/sentinel ordering is load-bearing.** Preserve the exact ordering in
-`ServerThread`/`ClientThread` (client: scheduler → executors → collector → heartbeat; server:
-submitter → scheduler → `dispatcher.finish()` (where per-client sentinels on `scheduled` used to
+`ServerThread`/`ClientThread` (client: scheduler → executors → collector → spool keeper →
+heartbeat, the keeper after the collector because it needs the collector's last recorded report;
+server: submitter → scheduler → `dispatcher.finish()` (where per-client sentinels on `scheduled` used to
 be posted: clients drain their zone's staged tasks, then are told to shut down) → heartbeat join →
 staged revert (`ServerThread.revert_staged`: rows still staged, never delivered, go back to
 unscheduled) → late hand-back revert (`ServerThread.revert_handed_back`: what relays handed back

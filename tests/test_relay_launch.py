@@ -888,6 +888,21 @@ def test_relay_output_from_configuration(monkeypatch, value: str, expected: str)
     assert RelayApp.from_cmdline([]).output == expected
 
 
+@mark.unit
+def test_relay_output_by_variable_reaches_site_clients(monkeypatch) -> None:
+    """A relay given `task.output_env` resolves it, and its site clients capture under that destination."""
+    from hypershell.core import io as output_io
+    monkeypatch.setenv('CAMPAIGN_OUTPUT', DESTINATION)
+    layers = {'default': {'task': {'output': '<none>'}}, 'env': {'task': {'output_env': 'CAMPAIGN_OUTPUT'}}}
+    monkeypatch.setattr(output_io, 'config', Configuration(**layers))
+    app = RelayApp.from_cmdline([])
+    assert app.output == DESTINATION
+    relay = RelayThread(address=('127.0.0.1', free_port()), zones=['cpu', 'gpu'], launcher='srun',
+                        capture=app.output is not None, output=app.output)
+    for launch in fleet_launches(relay):
+        assert '--capture' in launch.argv and launch.env[OUTPUT_ENV] == DESTINATION
+
+
 @mark.integration
 @mark.parametrize('value', ['ftp://nowhere/', 'relative/out'])
 def test_relay_refuses_a_bad_destination(temp_site: Path, value: str) -> None:

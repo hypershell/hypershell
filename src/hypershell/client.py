@@ -581,7 +581,8 @@ def task_env(task: Task, slot: int = 0, slot_count: int = 1) -> Dict[str, str]:
         **Namespace.from_dict(task_data).to_env().flatten(prefix='TASK'),
         **tag_data,
         'TASK_CWD': config.task.cwd,
-        # The task's spool files, sharded by task id (opened only when the client captures).
+        # The task's spool files, sharded by task id (their directory is made as the task starts;
+        # opened only when the client captures).
         'TASK_OUTPATH': output_io.spool_path(task.id, 'out'),
         'TASK_ERRPATH': output_io.spool_path(task.id, 'err'),
         'TASK_CSVPATH': output_io.spool_path(task.id, 'csv'),
@@ -929,6 +930,7 @@ class TaskExecutor(StateMachine):
         self.task.start_time = datetime.now().astimezone()  # Possible TZ aware submit_time
         self.task.waited = int((self.task.start_time - self.task.submit_time.astimezone()).total_seconds())
         env = task_env(self.task, self.slot, self.slot_count)
+        output_io.prepare_spool(self.task.id)  # The task may write its spool paths itself, captured or not
         if self.capture:
             self.task.outpath = env['TASK_OUTPATH']
             self.task.errpath = env['TASK_ERRPATH']

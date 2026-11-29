@@ -100,9 +100,23 @@ def test_no_capture_records_no_paths(temp_site: Path) -> None:
     assert stdout == 'out-0'
     row, = list_rows()
     assert row['outpath'] is None and row['errpath'] is None and row['csvpath'] is None
-    assert not [path for path in (site_lib(temp_site) / 'task').rglob('*')]  # Nothing spooled
+    assert not [path for path in (site_lib(temp_site) / 'task').rglob('*') if path.is_file()]  # Nothing spooled
     rc, _, stderr = main(['hs', 'info', row['id'], '--stdout'])
     assert rc == exit_status.runtime_error and 'unavailable' in stderr
+
+
+@mark.integration
+def test_task_writes_its_spool_path_without_capture(temp_site: Path) -> None:
+    """Without `--capture`, a task may still write `$TASK_OUTPATH` itself: its shard directory exists when it
+    starts, the task succeeds, and the file is where the variable named it."""
+    taskfile = create_taskfile(temp_site, ['printf written > "$TASK_OUTPATH"'])
+    rc, _, stderr = main(['hs', 'cluster', str(taskfile)])
+    assert rc == exit_status.success, stderr
+    row, = list_rows()
+    assert row['exit_status'] == 0
+    assert row['outpath'] is None  # Not captured: not recorded
+    spool = site_lib(temp_site) / 'task'
+    assert spool.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out').read_text() == 'written'
 
 
 def set_path(task_id: str, column: str, value: str) -> None:
@@ -335,6 +349,23 @@ def test_output_to_file_destination(temp_site: Path) -> None:
         assert raw(['hs', 'info', row['id'], '--stderr']) == (exit_status.success, b'', err_bytes(n))
         spool.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out').unlink()  # Read from the copy alone
         assert raw(['hs', 'info', row['id'], '--stdout']) == (exit_status.success, out_bytes(n), b'')
+
+
+@mark.integration
+@mark.parametrize('form', ['output_env', 'output_eval'])
+def test_output_by_variable_or_command(temp_site: Path, form: str) -> None:
+    """`task.output_env` and `task.output_eval` give the destination as `task.output` does."""
+    out = Path(temp_site) / 'out'
+    destination = f'file://{out}/'
+    taskfile = create_taskfile(temp_site, list(TASKS))
+    given = {'output_env': {'HYPERSHELL_TASK_OUTPUT_ENV': 'CAMPAIGN_OUTPUT', 'CAMPAIGN_OUTPUT': destination},
+             'output_eval': {'HYPERSHELL_TASK_OUTPUT_EVAL': f'echo {destination}'}}[form]
+    proc = run(['hs', 'cluster', str(taskfile), '-N2', '--capture'], stdout=PIPE, stderr=PIPE,
+               env={**os.environ, **given}, timeout=120)
+    assert proc.returncode == exit_status.success, proc.stderr.decode()
+    for row in list_rows():
+        assert row['outpath'] == str(out.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out'))
+        assert Path(row['outpath']).read_bytes() == out_bytes(TASKS[row['args']])
 
 
 @mark.integration

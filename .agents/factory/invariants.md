@@ -200,7 +200,8 @@ subsystems.
 
 ## 6. Shutdown / sentinel ordering — load-bearing
 
-- Preserve exact ordering. Client: scheduler → executors → collector → heartbeat. Server: submitter
+- Preserve exact ordering. Client: scheduler → executors → collector → spool keeper → heartbeat
+  (the keeper after the collector: it needs the collector's last recorded report). Server: submitter
   → scheduler → `dispatcher.finish()` (in place of the per-client sentinels on `scheduled`: requests
   drain their zone's staged tasks, then get `shutdown`) → heartbeat join → staged revert
   (`ServerThread.revert_staged`: rows still staged, never delivered, go back to unscheduled) → late

@@ -161,6 +161,16 @@ def test_configured_spool_keep(value: object, expected: Optional[int]) -> None:
     assert output_io.configured_spool_keep(base) == expected
 
 
+@mark.unit
+def test_configured_spool_keep_variants(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`task.spool_keep_env` and `task.spool_keep_eval` resolve as for any setting."""
+    monkeypatch.setenv('CAMPAIGN_KEEP', '2')
+    default = Namespace({'task': {'spool_keep': '<none>'}})
+    for task in ({'spool_keep_env': 'CAMPAIGN_KEEP'}, {'spool_keep_eval': 'echo 2'}):
+        base = Configuration(default=default, env=Namespace({'task': task}))
+        assert output_io.configured_spool_keep(base) == 2
+
+
 class Recorder:
     """Stands in for a keeper, noting what it is told."""
 

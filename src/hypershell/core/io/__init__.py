@@ -18,7 +18,7 @@ extra). A backend loads its own dependencies only when used.
 
 # Type annotations
 from __future__ import annotations
-from typing import BinaryIO, Dict, Final, IO, Iterable, List, Optional, Tuple
+from typing import Any, BinaryIO, Dict, Final, IO, Iterable, List, Optional, Tuple
 
 # Standard libs
 import os
@@ -40,7 +40,7 @@ from hypershell.core.logging import Logger
 # Public interface
 __all__ = ['Destination', 'UnknownScheme', 'register', 'scheme_of', 'backend_for', 'schemes',
            'put', 'open', 'exists', 'delete', 'check_template', 'configured_destination',
-           'shard', 'spool_root', 'spool_path', 'open_spool', 'SHARD_WIDTH',
+           'shard', 'spool_root', 'spool_path', 'prepare_spool', 'open_spool', 'SHARD_WIDTH',
            'SpoolKeeper', 'configured_spool_keep']
 
 # Initialize logger
@@ -172,15 +172,40 @@ def configured_destination(base: Optional[Configuration] = None) -> Optional[str
     (exit status 3). A backend's own RuntimeError (a missing optional dependency) is raised as it is.
     """
     base = config if base is None else base
-    value = base.task.get('output', PARAM_UNSET)
+    value, form = _task_setting(base, 'output')
     if value is None or value == '' or value == PARAM_UNSET:
         return None
     try:
         return check_template(str(value))
     except (ValueError, UnknownScheme) as error:
-        source = blame(base, 'task', 'output')
+        source = blame(base, 'task', form)
         origin = f' ({source})' if source else ''
         raise ConfigurationError(f'Bad task.output destination{origin}: {error}') from error
+
+
+def _task_setting(base: Configuration, name: str) -> Tuple[Any, Optional[str]]:
+    """
+    The value of `task.<name>` in `base` and the form that gives it (`name`, `name_env` or `name_eval`).
+
+    The key is read by attribute, so its `_env` and `_eval` forms resolve as for any setting. Neither
+    form given is (None, None). A variable that is not set, or a command that fails, raises
+    `ConfigurationError` naming the key and where it came from (only the error's type is named, as
+    its text can carry a command's output).
+    """
+    table = base.get('task', None)
+    if not isinstance(table, dict):
+        return None, None
+    form = next((given for given in (name, f'{name}_env', f'{name}_eval') if given in table), None)
+    if form is None:
+        return None, None
+    try:
+        value = getattr(table, name)
+    except Exception as error:
+        raise ConfigurationError(f'task.{name} could not be resolved: {type(error).__name__} '
+                                 f'({blame(base, "task", form)})') from None
+    if value is None and form == f'{name}_env':
+        raise ConfigurationError(f'task.{form} names {table[form]}, which is not set ({blame(base, "task", form)})')
+    return value, form
 
 
 def shard(task_id: str) -> Tuple[str, str]:
@@ -204,6 +229,23 @@ def spool_path(task_id: str, ext: str, root: Optional[str] = None) -> str:
     return os.path.join(root or spool_root(), *shard(task_id), f'{task_id}.{ext}')
 
 
+def prepare_spool(task_id: str, root: Optional[str] = None) -> str:
+    """
+    Make the shard directory that holds `task_id`'s spool files (under `root`, default: the spool root).
+
+    A task is told its spool paths whether or not the client captures, and may write them itself,
+    so the directory exists before the task starts. A directory that cannot be made is left to the
+    task (and to :func:`open_spool` when capturing), as an unwritable spool root always was.
+    Returns the directory.
+    """
+    path = os.path.dirname(spool_path(task_id, 'out', root=root))
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as error:
+        log.debug(f'Spool directory not made: {path} ({error.__class__.__name__}: {error})')
+    return path
+
+
 def open_spool(path: str, mode: str = 'w') -> IO:
     """Open the spool file at `path` for writing, making its directories as needed."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -214,10 +256,11 @@ def configured_spool_keep(base: Optional[Configuration] = None) -> Optional[int]
     """
     The `task.spool_keep` count (None when it is unset: every spool file is kept).
 
-    The value was checked against its range when the configuration loaded.
+    The key is read by attribute, so its `_env` and `_eval` forms resolve; the loaded configuration
+    holds the value checked against its range.
     """
     base = config if base is None else base
-    value = base.task.get('spool_keep', PARAM_UNSET)
+    value, _ = _task_setting(base, 'spool_keep')
     if value is None or value == '' or value == PARAM_UNSET:
         return None
     return int(value)
