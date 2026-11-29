@@ -202,8 +202,10 @@ Set ``task.output`` to an ``s3://bucket/prefix/`` location to store the files on
 S3-compatible store. When a task ends, the client uploads each of its spooled files as
 ``<prefix>/<id>.out``, ``.err`` and ``.csv``, and the task records each object's URI;
 ``hs info`` and ``hs run`` read it straight from the store, from any host with credentials, without
-SFTP. The ``s3`` extra (:ref:`installation <install>`) is needed wherever clients run and wherever
-the output is read; without it, a client given an ``s3://`` destination does not start.
+SFTP. The ``s3`` extra (:ref:`installation <install>`) is needed wherever clients run, wherever the
+output is read, and on the host where ``hs cluster`` or ``hs relay`` starts, which checks the
+destination before it launches anything; without it, a command given an ``s3://`` destination does
+not start.
 
 .. code-block:: shell
 
