@@ -98,10 +98,10 @@ phases:
     tests/test_capture.py tests/test_spool_keep.py tests/test_relay_output.py tests/test_cluster_launch.py
     tests/test_config_schema.py tests/test_bounded_docs.py tests/test_completions.py
 review:
-  last_reviewed_commit: c14a8e08dcf4dbb79770510722a4e9bfd361cdd4
-  verdict: changes-requested
+  last_reviewed_commit: edb6b3584743e5b63ab68aad5962ac77a43358f0
+  verdict: approved
   blocked_reason: ''
-  cycle: 2
+  cycle: 3
 ---
 # TECH.md — Captured output for millions of tasks: one I/O layer, destinations by URL
 

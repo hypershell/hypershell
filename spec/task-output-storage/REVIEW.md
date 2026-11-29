@@ -130,3 +130,32 @@ F1 fixed for in-process clients (API and `hs cluster` probes: old → `None`, 0 
 ### Human-gate triggers (cycle 2)
 
 - **Triggered:** N2 is CONFIRMED in `client.py` and revises the F2 fix the maintainer signed off.
+
+## Review cycle 3 — approved (2026-11-29)
+
+- **Mode:** fresh blind pass over the full spec-excluded diff at 1fc4d951, after the maintainer's
+  direction of 2026-11-29: the CLI ruling (`AGENTS.md`, invariants §10), R2 and R7 amended to
+  `--capture -o`, a configured destination turning capture on, and the N1/N2 remediation (02ee18cc).
+- **Runs:** branch tests plus `test_cluster_launch` and `test_config_*` → 664 passed, 1 skipped;
+  neighbours → 500 passed; `sphinx-build -W` → exit 0; every new test marked. CLI matrices in
+  throwaway sites for `hs cluster` (local, launcher, autoscaling, emulated ssh), `hs client` and
+  `hs relay`; a 2.9.0 client handed `--capture -o` is refused and `hs cluster` exits 5, as documented.
+- **Earlier findings:** F1–F5, N1 and N2 all still fixed.
+- **CLI invariant:** every CLI change in the diff is one approved in GOAL's Clarifications; none
+  unapproved.
+- **R1–R9:** all met with executed evidence.
+
+### [LOW/CONFIRMED] L1 — the docs did not say the `s3` extra is needed where `hs cluster`/`hs relay` starts
+- **Where:** `core/io/s3.py:235-238` (`check` requires boto3), reached from `ClusterApp.check_args` and
+  `RelayApp.output`; `docs/config.rst`, `docs/install.rst`.
+- **Evidence:** boto3 shadowed; `hs cluster … --launcher=srun --capture -o s3://bkt/x/` → `Missing
+  optional dependency "boto3"`, rc 5. Failing early is intended; only the wording was short.
+- **Remediation:** documentation only, by the foreman after the review (edb6b358); `-W` build exit 0.
+  Not re-reviewed, given its size.
+
+Observed, not a finding: `-o merged.txt --monitor` with `task.output` set keeps capture off but pushes
+the monitor CSV to `task.output`, on `hs client` and `hs cluster` alike, as the docstrings describe.
+
+### Human-gate triggers (cycle 3)
+
+- None: no CONFIRMED finding in the high-blast-radius core.
