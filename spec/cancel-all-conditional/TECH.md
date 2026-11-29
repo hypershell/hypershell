@@ -3,10 +3,10 @@ slug: cancel-all-conditional
 title: Task.cancel_all leaves a completed task as it is
 kind: fix
 appetite: small
-status: in_progress
+status: in_review
 branch: fix/cancel-all-conditional
 base: develop
-current_phase: P2
+current_phase: done
 last_updated: '2026-11-29'
 phases:
 - id: P1
@@ -28,7 +28,7 @@ phases:
     tests/test_dispatch_staged.py tests/test_cluster_nodb_finish.py
 - id: P2
   name: 'PostgreSQL: a result landing under the cancel''s row lock survives'
-  status: pending
+  status: done
   satisfies:
   - R3
   - R6
@@ -116,9 +116,12 @@ returns exactly the ids it cancelled (PLAN 2.1 to 2.3).
 **Satisfies:** R3, R6 (PostgreSQL) · **Depends on:** P1
 **Goal:** on a real row lock, a result committed by the holder while the cancel waits is kept.
 
-- [ ] `tests/test_contended_write.py`: beside `test_contended_cancel_lands`, a holder that writes
+- [x] `tests/test_contended_write.py`: beside `test_contended_cancel_lands`, a holder that writes
       `completion_time` and `exit_status 0` under its lock; the cancel (`Task.cancel_all([id])`)
       returns `[]` with no error, and the row keeps the holder's result.
+      *Built:* `test_contended_cancel_keeps_a_result`, the holder writing `RESULT_SQL` on a
+      dispatched row; also asserts the dispatch stamp kept, the DEBUG "already complete" line and no
+      WARNING. Passes under `timescale` (community) and plain `postgres`; fails on the pre-fix code.
 - **Verify:** `HS_TEST_POSTGRES=${HS_TEST_POSTGRES:-postgresql+psycopg://postgres:postgres@localhost:5432/postgres} uv run pytest -v tests/test_contended_write.py -k cancel`
   (the test must run, not skip: check the summary).
 - **Touches:** `tests/test_contended_write.py`.
