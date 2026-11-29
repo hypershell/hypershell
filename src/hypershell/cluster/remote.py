@@ -1093,9 +1093,12 @@ class AutoScalingCluster(Thread):
 
         The autoscaler and the server are joined together, in bounded steps, so whichever ends first
         is seen: a server that has ended halts the autoscaler, and an autoscaler that has ended on
-        SIGUSR1 or SIGUSR2 leaves the server to drain its clients and end. After a drain, the clients
-        this cluster launched are waited on, up to `LAUNCHED_EXIT_WAIT` seconds in all, and never
-        terminated: one still running then is warned about by pid and left.
+        SIGUSR1 or SIGUSR2 leaves the server to drain its clients and end. A server no client ever
+        connected to would wait for its first one, so once the signal is seen and no client this
+        cluster launched is still running, it is stopped outright: nothing was ever staged, so nothing
+        is lost. After a drain, the clients this cluster launched are waited on, up to
+        `LAUNCHED_EXIT_WAIT` seconds in all, and never terminated: one still running then is warned
+        about by pid and left.
         """
         self.server.start()
         self.server.wait_scheduling()  # NOTE: clients never idle while a task file is read
@@ -1113,10 +1116,25 @@ class AutoScalingCluster(Thread):
             raise ClusterLaunchError(f'{len(failures)} launched clients in a row exited non-zero with no client '
                                      f'registered ({exits}); clients were told to dial {host}:{port}')
         while self.server.is_alive():
+            if self.never_connected():
+                log.debug('No client ever connected - stopping server')
+                self.server.stop(wait=True, leave_input=True)
             self.server.join(timeout=WAKE_INTERVAL)
         self.server.join()
         if self.autoscaler.machine.stop_signalled():
             self.wait_launched()
+
+    def never_connected(self: AutoScalingCluster) -> bool:
+        """True once signalled, with the autoscaler ended, no launched client running, and no client ever connected.
+
+        A launched client still running may yet register: it is told to shut down, and the server
+        then ends by itself. Exits are recorded here as the autoscaler records them.
+        """
+        machine = self.autoscaler.machine
+        if self.autoscaler.is_alive() or not machine.stop_signalled():
+            return False
+        machine.clean()
+        return not machine.clients and self.server.heartmonitor.machine.startup_phase
 
     def wait_launched(self: AutoScalingCluster) -> None:
         """Wait for the launched clients still running to exit, recording each exit; warn for any left running."""

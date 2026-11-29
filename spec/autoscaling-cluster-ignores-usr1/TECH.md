@@ -6,7 +6,7 @@ appetite: small
 status: in_progress
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
-current_phase: P2
+current_phase: P3
 last_updated: '2026-11-29'
 phases:
 - id: P1
@@ -27,7 +27,7 @@ phases:
     && uv run sphinx-build -W -q docs docs/_build
 - id: P2
   name: Autoscaling cluster with no client connected ends on the signal (C2)
-  status: pending
+  status: done
   satisfies:
   - R4
   - R8
@@ -168,15 +168,25 @@ once the client has drained and its process has exited (PLAN 2.1, 2.2).
 **Goal:** a signalled cluster whose server never received a heartbeat, and with no launched client
 still running, stops its server and exits 0 (PLAN 2.3).
 
-- [ ] In the P1 join loop, after the signal: when the autoscaler is halted, `actuator.clean()`
+- [x] In the P1 join loop, after the signal: when the autoscaler is halted, `actuator.clean()`
       leaves no client running and `server.heartmonitor.machine.startup_phase` is true,
       `server.stop(wait=True)`; log one DEBUG line as the relay does ("No client ever connected").
-- [ ] Tests: `-I 0`, no task, SIGUSR1 → exit 0 within 10 s; a launched client still in
+- [x] Tests: `-I 0`, no task, SIGUSR1 → exit 0 within 10 s; a launched client still in
       `--delay-start` at the signal → it registers, drains, the cluster exits 0; a cluster whose
       client connected and left before the signal → exit 0 without the stop (server ends itself).
 - **Verify:** `uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale_failed_launches.py`;
   CLI drive: research 01 probe 2.
 - **Touches:** `src/hypershell/cluster/remote.py`, `tests/test_autoscale_drain.py`.
+- **Build notes (2026-11-29):**
+  - The no-client stop is `server.stop(wait=True, leave_input=True)`, as the failed-launches path
+    does, not plain `wait=True`: a cluster reading input from a producer that stays open would
+    otherwise hold the stop on that read forever. Committed tasks are kept; by then the submitter
+    has normally finished, and the log shows the same `Stopping (loader: input left unread)` line as
+    the failed-launches exit.
+  - The rule is `AutoScalingCluster.never_connected()`; it reads the signal itself, so it also holds
+    for an autoscaler that ended for another reason before the signal arrived.
+  - CLI drive (research 01 probe 2, `-I 0`, no task): exit 0, **2.5 s** from SIGUSR1 to exit, the
+    log shows `No client ever connected - stopping server`.
 
 ## Phase P3 — Autoscaling server: stop publishing on the signal, join the server, end with no relay
 **Satisfies:** R2, R3, R4 (server), R7 (server part), R8 (server) · **Depends on:** P2

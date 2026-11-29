@@ -287,3 +287,71 @@ def test_cluster_with_a_client_drains_and_exits(temp_site: Path, signum: int) ->
     [(_, disconnected_at, evicted)] = client_rows(site)
     assert disconnected_at is not None and not evicted
     assert hs(site, 'list', '-S', '--count').strip() == '1'
+
+
+# --- No client connected ------------------------------------------------------------------------------
+
+
+DELAY_START: Final[float] = 5
+"""Seconds a launched client waits before it connects, in the test that signals the cluster meanwhile."""
+
+
+@mark.integration
+def test_cluster_with_no_client_ever_connected_exits(temp_site: Path) -> None:
+    """With nothing to run and no client launched, the signal stops the server outright and the cluster exits 0."""
+    site = Path(temp_site)
+    proc, log_path = start_cluster(site, '-I', '0')
+    try:
+        assert until(lambda: 'Autoscale start' in log_path.read_text()), log_path.read_text()[-4000:]
+        time.sleep(2)  # At least one autoscale period passes with nothing launched.
+        status, elapsed = signal_and_wait(proc, signal.SIGUSR1, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert 'No client ever connected - stopping server' in log_text
+    assert 'Autoscale adding client' not in log_text
+    assert client_rows(site) == []
+
+
+@mark.integration
+def test_cluster_waits_for_a_client_still_starting(temp_site: Path) -> None:
+    """A client launched before the signal and still in its start-up delay registers, drains and exits 0; so does the cluster."""
+    site = Path(temp_site)
+    proc, log_path = start_cluster(site, '-I', '1', '--delay-start', str(DELAY_START))
+    try:
+        assert until(lambda: 'Autoscale adding client' in log_path.read_text()), log_path.read_text()[-4000:]
+        assert client_rows(site) == []
+        status, elapsed = signal_and_wait(proc, signal.SIGUSR1, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= DELAY_START + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert 'No client ever connected' not in log_text
+    [pid] = re.findall(r'Autoscale adding client \((\d+), zone: default\)', log_text)
+    assert f'Autoscale client disconnected ({pid})' in log_text
+    [(_, disconnected_at, evicted)] = client_rows(site)
+    assert disconnected_at is not None and not evicted
+
+
+@mark.integration
+def test_cluster_whose_client_left_before_the_signal_exits(temp_site: Path) -> None:
+    """A client that connected and idled out before the signal: the server ends by itself and the cluster exits 0."""
+    site = Path(temp_site)
+    proc, log_path = start_cluster(site, '-I', '1', '-T', '2')
+    try:
+        assert until(lambda: 'Autoscale client disconnected' in log_path.read_text()), log_path.read_text()[-4000:]
+        [(_, disconnected_at, _)] = client_rows(site)
+        assert disconnected_at is not None
+        status, elapsed = signal_and_wait(proc, signal.SIGUSR1, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert 'No client ever connected' not in log_text
+    assert len(re.findall(r'Autoscale adding client', log_text)) == 1, log_text[-4000:]
+    [(_, _, evicted)] = client_rows(site)
+    assert not evicted
