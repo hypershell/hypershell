@@ -3,7 +3,7 @@ slug: autoscaling-cluster-ignores-usr1
 title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
-status: in_review
+status: blocked
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
 current_phase: done
@@ -69,10 +69,11 @@ phases:
   verify: uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py
     tests/test_relay_fsm.py && uv run sphinx-build -W -q docs docs/_build
 review:
-  last_reviewed_commit: ''
-  verdict: none
-  blocked_reason: ''
-  cycle: 0
+  last_reviewed_commit: dea90e7a381e6b89f77ed2f5939be86dca6699d8
+  verdict: changes-requested
+  blocked_reason: 'review cycle 1: F1 late-starting client abandoned (cluster/remote.py,
+    human gate); F2 bound understated'
+  cycle: 1
 ---
 # TECH.md — SIGUSR1 drains an autoscaling cluster or server and ends the process
 
