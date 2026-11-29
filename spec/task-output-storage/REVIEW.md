@@ -87,3 +87,46 @@ map, `TASK_CSVPATH` documented).
 
 - **Triggered:** F2 is CONFIRMED in `client.py` (high-blast-radius core). Maintainer sign-off is
   required before remediation proceeds to `hs-publish`.
+
+## Review cycle 2 — changes-requested (2026-11-29)
+
+- **Mode:** remediation verification (foreman's scoping): each cycle-1 finding reproduced on
+  7773d6d4 and re-checked at c14a8e08, plus a blind hunt over `git diff 7773d6d4 c14a8e08`.
+- **Maintainer sign-off (2026-11-29):** F2 fix by creating the shard directory per task; F5 resolved
+  by documentation (clients need `s3:PutObject` and `s3:GetObject`), the keeper's check kept.
+- **Runs:** touched tests and neighbours (py3.14, `s3`) → 537 passed, 1 skipped; `sphinx-build -W`
+  → exit 0; tree clean.
+
+### Cycle-1 findings
+
+F1 fixed for in-process clients (API and `hs cluster` probes: old → `None`, 0 files; HEAD → resolved,
+4 files; precedence, unset `_env` and failing `_eval` → exit 3 naming the source). F2 fixed (old exit
+1, HEAD exit 0). F3, F4, F5 fixed (text and code checked; `core/io/s3.py` unchanged).
+
+### [MEDIUM/CONFIRMED] N1 — a destination given by `_env`/`_eval` kills launched and relay site clients
+- **Where:** `src/hypershell/core/io/__init__.py:198-205` (`_task_setting`); handover
+  `cluster/launch.py:262`, inherited environment `launch.py:136`.
+- **Failure scenario:** the parent resolves the variant and hands over `HYPERSHELL_TASK_OUTPUT`, but
+  the child also inherits `HYPERSHELL_TASK_OUTPUT_ENV`/`_EVAL` (not scrubbed by the launch, the
+  relay's fence, or `--ssh --env`). cmdkit sees two variants in one layer and `_task_setting` makes
+  that fatal: every client exits 3, `ClusterLaunchError`, no task runs. Before c14a8e08 the tasks ran
+  (spooled). The error names only `HYPERSHELL_TASK_OUTPUT` and drops the cause.
+- **Evidence:** `hs cluster tasks.in --capture --launcher env -N1` with `HYPERSHELL_TASK_OUTPUT_ENV`
+  → client `ConfigurationError: task.output could not be resolved: AttributeError`, rc 5; plain
+  handover control → rc 0. Relay site env built as `fence_site`/`ClientLaunch.start` → `hs client
+  --capture` rc 3. SSH argv carries both words.
+- **Touches:** R2, R7. Tests missed it (local mode; relay test checks only the added env).
+
+### [LOW-MEDIUM/CONFIRMED] N2 — without capture, every task now creates a shard directory
+- **Where:** `client.py:933` (`prepare_spool`), `core/io/__init__.py:232-246`,
+  `tests/test_capture.py:103` (assertion loosened from "no paths" to "no files").
+- **Failure scenario:** R2 says with capture off nothing is written; 500 tasks without capture leave
+  719 empty directories (up to 65,792 per site at scale, under the user's lib); develop and 7773d6d4
+  leave 0.
+- **Evidence:** `hs cluster -N8` over 500 `true` tasks, no capture → HEAD 719 dirs, 0 files;
+  7773d6d4 and develop 0 dirs.
+- **Touches:** R2.
+
+### Human-gate triggers (cycle 2)
+
+- **Triggered:** N2 is CONFIRMED in `client.py` and revises the F2 fix the maintainer signed off.

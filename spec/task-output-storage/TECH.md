@@ -3,7 +3,7 @@ slug: task-output-storage
 title: 'Captured output for millions of tasks: one I/O layer, destinations by URL'
 kind: feature
 appetite: big
-status: in_review
+status: blocked
 branch: feature/task-output-storage
 base: develop
 current_phase: done
@@ -98,10 +98,11 @@ phases:
     tests/test_capture.py tests/test_spool_keep.py tests/test_relay_output.py tests/test_cluster_launch.py
     tests/test_config_schema.py tests/test_bounded_docs.py tests/test_completions.py
 review:
-  last_reviewed_commit: 7773d6d496c1e7499002f9c6e42ceb26be144cb1
+  last_reviewed_commit: c14a8e08dcf4dbb79770510722a4e9bfd361cdd4
   verdict: changes-requested
-  blocked_reason: ''
-  cycle: 1
+  blocked_reason: 'review cycle 2: N1 _env/_eval variant inherited by launched clients
+    (exit 3), N2 shard dirs without capture (client.py, human gate)'
+  cycle: 2
 ---
 # TECH.md — Captured output for millions of tasks: one I/O layer, destinations by URL
 
