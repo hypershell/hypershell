@@ -1246,6 +1246,102 @@ def test_cancel_of_gone_row_raises_and_cancels_nothing(task_db) -> None:
     assert cancelled_ids(task_db) == []
 
 
+def written_back(exit_statuses: List[int]) -> List[str]:
+    """Dispatch one new task per exit status and write back its result, as the Receiver does; return their ids."""
+    copies = dispatched_and_confirmed(len(exit_statuses))
+    machine = receiver(io.StringIO())
+    machine.tasks = returned([finish(copy, exit_status=status) for copy, status in zip(copies, exit_statuses)])
+    machine.update_tasks()
+    ids = [copy.id for copy in copies]
+    if [row(task_id)['exit_status'] for task_id in ids] != exit_statuses:
+        pytest.fail(f'The results of {ids} were not written back')
+    return ids
+
+
+def already_complete(logs: pytest.LogCaptureFixture, task_id: str) -> List[str]:
+    """The DEBUG lines for a cancel of one task skipped because the task was already complete."""
+    return [message for message in messages(logs, logging.DEBUG, 'Ignored cancel for task')
+            if f'({task_id})' in message and 'already complete' in message]
+
+
+@mark.unit
+def test_cancel_of_completed_task_keeps_its_result(task_db, driver, logs) -> None:
+    """A task that completed before the cancel keeps its result, and its id is not returned."""
+    task_id, = written_back([0])
+    before = row(task_id)
+    driver.clear()
+
+    assert Task.cancel_all([task_id]) == []
+    assert driver.kinds() == ['cancel', 'SELECT']
+
+    assert row(task_id) == before
+    assert before['exit_status'] == 0 and before['client_host'] == CLIENT_A[1]
+    assert len(already_complete(logs, task_id)) == 1
+
+    assert Task.cancel(task_id) is False
+    assert row(task_id) == before
+    assert cancelled_ids(task_db) == []
+    assert messages(logs, logging.WARNING) == []
+
+
+@mark.unit
+def test_cancel_of_mixed_tasks_cancels_only_those_not_complete(task_db, driver, logs) -> None:
+    """Of completed, failed, already cancelled, in-flight and unscheduled tasks, only the last two are
+    cancelled; they are returned in the order given, and every other row is left as it was."""
+    succeeded, failed_id = written_back([0, 1])
+    running, = (copy.id for copy in dispatched_and_confirmed(1))
+    cancelled_before = submit('echo cancelled')
+    assert Task.cancel(cancelled_before) is True
+    unscheduled = submit('echo unscheduled')
+    complete = [succeeded, failed_id, cancelled_before]
+    before = {task_id: row(task_id) for task_id in complete}
+    logs.clear()
+    driver.clear()
+
+    given = [unscheduled, succeeded, running, cancelled_before, failed_id]
+    assert Task.cancel_all(given) == [unscheduled, running]
+    executed = {task_id: driver.kinds(task_id) for task_id in given}
+
+    assert {task_id: row(task_id) for task_id in complete} == before
+    for task_id in (unscheduled, running):
+        data = row(task_id)
+        assert data['exit_status'] == CANCEL_STATUS
+        assert data['schedule_time'] is not None and data['completion_time'] is not None
+    assert cancelled_ids(task_db) == sorted([cancelled_before, unscheduled, running])
+    assert executed == {
+        unscheduled: ['cancel'], running: ['cancel'],
+        succeeded: ['cancel', 'SELECT'], failed_id: ['cancel', 'SELECT'], cancelled_before: ['cancel', 'SELECT'],
+    }
+    assert all(len(already_complete(logs, task_id)) == 1 for task_id in complete)
+    assert messages(logs, logging.DEBUG, 'Re-running contended') == []
+    assert messages(logs, logging.WARNING) == []
+
+
+@mark.unit
+@mark.parametrize('race', ['lost', 'waited'])
+def test_cancel_keeps_a_result_landed_meanwhile(task_db, driver, logs, race: str) -> None:
+    """A cancel whose write waited on the result of its row keeps the result and leaves its id out; the
+    rest of the call is cancelled. The write either missed the row (`lost`, then looked up) or ran
+    after the result committed (`waited`, its own condition deciding)."""
+    first, second = (copy.id for copy in dispatched_and_confirmed(2))
+    driver.clear()
+    if race == 'lost':
+        driver.lose(first, 1, meanwhile=completed_as(task_db, first))
+    else:
+        driver.waits(first, completed_as(task_db, first))
+
+    assert Task.cancel_all([first, second]) == [second]
+    assert driver.kinds(first) == ['cancel', 'SELECT']
+
+    data = row(first)
+    assert data['exit_status'] == 0 and data['completion_time'] is not None
+    assert data['client_host'] == CLIENT_A[1]
+    assert row(second)['exit_status'] == CANCEL_STATUS
+    assert len(already_complete(logs, first)) == 1
+    assert messages(logs, logging.DEBUG, 'Re-running contended') == []
+    assert messages(logs, logging.WARNING) == []
+
+
 # --- hs update, its writes by id lost at the driver ------------------------------------------------
 
 

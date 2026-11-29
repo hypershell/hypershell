@@ -1,39 +1,50 @@
 ---
 slug: cancel-all-conditional
-title: "Task.cancel_all leaves a completed task as it is"
+title: Task.cancel_all leaves a completed task as it is
 kind: fix
 appetite: small
 status: in_progress
 branch: fix/cancel-all-conditional
 base: develop
-current_phase: P1
-last_updated: "2026-11-29"
+current_phase: P2
+last_updated: '2026-11-29'
 phases:
-  - id: P1
-    name: "Conditional cancel by id, docstrings, write-path statement, SQLite tests"
-    status: pending
-    satisfies: [R1, R2, R3, R4, R5, R6, R7]
-    depends_on: []
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_contended_recovery.py tests/test_writeback.py tests/test_dispatch_staged.py tests/test_cluster_nodb_finish.py"
-  - id: P2
-    name: "PostgreSQL: a result landing under the cancel's row lock survives"
-    status: pending
-    satisfies: [R3, R6]
-    depends_on: [P1]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "HS_TEST_POSTGRES=${HS_TEST_POSTGRES:-postgresql+psycopg://postgres:postgres@localhost:5432/postgres} uv run pytest -v tests/test_contended_write.py -k cancel"
+- id: P1
+  name: Conditional cancel by id, docstrings, write-path statement, SQLite tests
+  status: done
+  satisfies:
+  - R1
+  - R2
+  - R3
+  - R4
+  - R5
+  - R6
+  - R7
+  depends_on: []
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_contended_recovery.py tests/test_writeback.py
+    tests/test_dispatch_staged.py tests/test_cluster_nodb_finish.py
+- id: P2
+  name: 'PostgreSQL: a result landing under the cancel''s row lock survives'
+  status: pending
+  satisfies:
+  - R3
+  - R6
+  depends_on:
+  - P1
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: HS_TEST_POSTGRES=${HS_TEST_POSTGRES:-postgresql+psycopg://postgres:postgres@localhost:5432/postgres}
+    uv run pytest -v tests/test_contended_write.py -k cancel
 review:
-  last_reviewed_commit: ""
+  last_reviewed_commit: ''
   verdict: none
-  blocked_reason: ""
+  blocked_reason: ''
   cycle: 0
 ---
-
 # TECH.md — `Task.cancel_all` leaves a completed task as it is
 
 The **context engine and finite-state machine** for building this fix. The YAML frontmatter above
@@ -47,8 +58,8 @@ one atomic code+state commit.
 - **Authoritative design:** [`PLAN.md`](PLAN.md).
 - **Backing research:** [`research/00-digest.md`](research/00-digest.md) + one brief.
 
-**Gate before build.** GOAL C1 to C3 are open for the foreman. This plan builds C1's proposal (in
-place, the 2.9.0 signature). A different ruling amends the GOAL's signature and P1 here first.
+**Gate before build.** GOAL C1 to C3 were ruled by the foreman on 2026-11-29 (`a0cc617d`), all as
+proposed: in place, the 2.9.0 signature kept, docstrings saying callers require 2.9.1 or later.
 
 **Cherry-pick to 2.9.1.** This branch is cherry-picked onto `master` (tag `2.9.0`). Every file it
 touches is identical in `2.9.0` in the regions touched (PLAN §4); keep it that way.
@@ -83,15 +94,19 @@ touches is identical in `2.9.0` in the regions touched (PLAN §4); keep it that 
 **Goal:** `Task.cancel_all` skips a row with `completion_time` set, in the UPDATE itself, and
 returns exactly the ids it cancelled (PLAN 2.1 to 2.3).
 
-- [ ] `Task.cancel_all`: `pending=True, strict=True` on its `__write_rows` call; nothing else in the
+- [x] `Task.cancel_all`: `pending=True, strict=True` on its `__write_rows` call; nothing else in the
       call changes.
-- [ ] Docstrings of `cancel_all` and `cancel` (PLAN 2.2).
-- [ ] `AGENTS.md` and `.agents/factory/invariants.md` §1: `cancel_all` among the writes conditional
+- [x] Docstrings of `cancel_all` and `cancel` (PLAN 2.2).
+- [x] `AGENTS.md` and `.agents/factory/invariants.md` §1: `cancel_all` among the writes conditional
       on `completion_time IS NULL`, still strict on a gone row (PLAN 2.3), the two in lockstep.
-- [ ] Tests in `tests/test_contended_recovery.py`, `@mark.unit`: completed then cancelled (result
+- [x] Tests in `tests/test_contended_recovery.py`, `@mark.unit`: completed then cancelled (result
       kept, `[]`, `cancel` false); the mix (exactly the unfinished ids, in order, every row as
       expected); the race through `driver.lose(id, 1, meanwhile=complete)` (result kept, not
       returned, no WARNING). Existing cancel tests unchanged and passing.
+      *Built:* the race test is parametrized over `lose(…, meanwhile=…)` (the write missed, then
+      looked up) and `waits(…)` (the write ran after the result committed, its own WHERE deciding);
+      each new test also pins the statements (`cancel` alone for an unfinished row, `cancel` then one
+      `SELECT` for a complete one). All four fail on the pre-fix code.
 - **Verify:** `uv run pytest -v tests/test_contended_recovery.py tests/test_writeback.py tests/test_dispatch_staged.py tests/test_cluster_nodb_finish.py`;
   and the research-01 probe in a `temp_site` (the completed row keeps `exit_status 0`).
 - **Touches:** `src/hypershell/data/model.py`, `AGENTS.md`, `.agents/factory/invariants.md`,
