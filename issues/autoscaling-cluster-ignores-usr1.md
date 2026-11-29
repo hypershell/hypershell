@@ -1,5 +1,5 @@
 ---
-status: unshaped
+status: adopted:autoscaling-cluster-ignores-usr1
 kind: fix
 appetite: small
 target: 2.9.x
