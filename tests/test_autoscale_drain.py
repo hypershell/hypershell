@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-SIGUSR1 or SIGUSR2 drains an autoscaling cluster and ends the process with exit 0.
+SIGUSR1 or SIGUSR2 drains an autoscaling cluster, or a server autoscaling with relay sites, and ends the process with exit 0.
 
 The autoscaler reads the signal in every state that can lead to a launch and ends there, so nothing
 is launched after it. The cluster joins its autoscaler and its server together, so the server's
 own drain (scheduling ends, connected clients finish what they hold and are told to shut down) is
 what ends the process, and once it has ended the clients the cluster launched are waited on for a
-bounded time, never terminated.
+bounded time, never terminated. The server autoscaling with relay sites publishes no new targets
+after the signal, and is joined with its publisher the same way.
 """
 
 
@@ -35,8 +36,11 @@ from cmdkit.app import exit_status
 import hypershell.core.signal
 from tests.conftest import free_port
 from tests.test_zone_autoscale import FakeProc, FakeLaunch
-from hypershell.cluster import remote, watch
+from hypershell.core.dispatch import Dispatcher
+from hypershell.core.topology import SiteRegistry
+from hypershell.cluster import remote, watch, topology as topology_module
 from hypershell.cluster.remote import AutoScaler, AutoScalerPhase, AutoScalerState, AutoScalingCluster
+from hypershell.cluster.topology import TopologyPublisher, TopologyPublisherState
 from hypershell.cluster.demand import ZoneRef
 
 
@@ -355,3 +359,73 @@ def test_cluster_whose_client_left_before_the_signal_exits(temp_site: Path) -> N
     assert len(re.findall(r'Autoscale adding client', log_text)) == 1, log_text[-4000:]
     [(_, _, evicted)] = client_rows(site)
     assert not evicted
+
+
+# --- The autoscaling server ---------------------------------------------------------------------------
+
+
+AUTH: Final[str] = 'autoscale-drain-key-0123456789'
+"""Key of every autoscaling server here, passed in the environment."""
+
+
+def publisher_on(registry: SiteRegistry, dispatcher: Dispatcher) -> TopologyPublisher:
+    """A fixed-policy publisher over `registry` onto `dispatcher`, that must not read the database."""
+    return TopologyPublisher(dispatcher, registry, policy='fixed', period=3600)
+
+
+@mark.unit
+class TestPublisherSignal:
+    """The publisher's wait and check read the signal first; from then on it neither plans nor publishes."""
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_check_neither_plans_nor_publishes(self, monkeypatch: MonkeyPatch, signum: int) -> None:
+        dispatcher = Dispatcher()
+        machine = publisher_on(SiteRegistry(), dispatcher)
+        monkeypatch.setattr(topology_module, 'read_zone_loads', lambda *args, **kwargs: pytest.fail('planned'))
+        received(monkeypatch, signum)
+        assert machine.check() is not TopologyPublisherState.PUBLISH
+        assert dispatcher.published is None and machine.checks == 0 and machine.signalled
+
+    def test_wait_ends_its_wait_and_logs_once(self, monkeypatch: MonkeyPatch, caplog) -> None:
+        machine = publisher_on(SiteRegistry(), Dispatcher())
+        received(monkeypatch, signal.SIGUSR2)
+        with caplog.at_level('INFO', logger='hypershell.cluster'):
+            for _ in range(3):
+                assert machine.wait() is not TopologyPublisherState.WAIT
+        stops = [r.getMessage() for r in caplog.records if r.getMessage().startswith('Autoscale stop')]
+        assert stops == ['Autoscale stop (SIGUSR2: publishing no new targets)']
+
+    def test_without_the_signal_it_waits(self, no_signal) -> None:
+        machine = publisher_on(SiteRegistry(), Dispatcher())
+        assert machine.wait() is TopologyPublisherState.WAIT and not machine.signalled
+
+
+def start_server(site: Path, *args: str) -> Tuple[subprocess.Popen, Path, int]:
+    """Start `hs server --autoscaling` in `site` on loopback, in its own session; return it, its log and port."""
+    port = free_port()
+    log_path = site / f'server-{time.monotonic_ns()}.log'
+    env = {**hs_env(), 'HYPERSHELL_SERVER_AUTH': AUTH}
+    argv = [HS, 'server', '--autoscaling', '--no-tls', '-H', ADDRESS, '-p', str(port), '-P', '2', *args]
+    with open(log_path, mode='w') as stream:
+        proc = subprocess.Popen(argv, cwd=site, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                start_new_session=True)
+    return proc, log_path, port
+
+
+@mark.integration
+@mark.parametrize('signum', DRAIN_SIGNALS)
+def test_server_with_no_relay_ever_connected_exits(temp_site: Path, signum: int) -> None:
+    """With no relay, the signal stops the server outright and the process exits 0."""
+    site = Path(temp_site)
+    proc, log_path, _ = start_server(site)
+    try:
+        assert until(lambda: 'Autoscale start' in log_path.read_text()), log_path.read_text()[-4000:]
+        time.sleep(1)
+        status, elapsed = signal_and_wait(proc, signum, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert f'Autoscale stop ({signal.Signals(signum).name}: publishing no new targets)' in log_text
+    assert 'No relay ever connected - stopping server' in log_text

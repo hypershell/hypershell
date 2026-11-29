@@ -5,21 +5,24 @@
     drain and shutdown at the completion of these tasks.
 
     An autoscaling cluster (``hs cluster --autoscaling``) launches no further
-    client once it receives the signal. Its connected clients finish the tasks
-    they hold and those already staged for them, and disconnect; the cluster
-    waits a few seconds for the client processes it launched to exit, and then
-    exits with status 0.
+    client once it receives the signal, and a server autoscaling with relay
+    sites (``hs server --autoscaling``) publishes no new client targets to its
+    relays. The clients and relays connected finish the tasks they hold and
+    those already staged for them, and disconnect; the cluster waits a few
+    seconds for the client processes it launched to exit; and the process exits
+    with status 0, also when no client or relay ever connected.
 
     The time this takes is bounded by the work handed out before the signal:
     the longest remaining run of a task already held or staged (capped by its
     walltime, ``-W``, when one is set), plus the start-up of a client launched
     before the signal and not yet connected (including its ``--delay-start``),
-    plus one eviction period (``server.evict``) for a client that stops
-    beating, plus a few seconds to exit. A caller that needs a hard limit
+    plus one eviction period (``server.evict``) for a client or relay that
+    stops beating, plus a few seconds to exit. A caller that needs a hard limit
     sends ``SIGUSR1``, waits its own grace period, and then sends ``SIGTERM``.
 
     .. versionchanged:: 2.9.1
-       An autoscaling cluster exits once its clients have drained.
+       An autoscaling cluster or server exits once its clients and relays have
+       drained.
 
 ``SIGUSR2``
     Sending the ``SIGUSR2`` signal implies the same, but on the client side will

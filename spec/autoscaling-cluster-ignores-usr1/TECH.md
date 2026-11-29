@@ -6,7 +6,7 @@ appetite: small
 status: in_progress
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
-current_phase: P3
+current_phase: P4
 last_updated: '2026-11-29'
 phases:
 - id: P1
@@ -40,7 +40,7 @@ phases:
 - id: P3
   name: 'Autoscaling server: stop publishing on the signal, join the server, end with
     no relay'
-  status: pending
+  status: done
   satisfies:
   - R2
   - R3
@@ -193,16 +193,23 @@ still running, stops its server and exits 0 (PLAN 2.3).
 **Goal:** SIGUSR1 to `hs server --autoscaling` publishes nothing new, and the process exits 0 once
 its relays are gone, or at once if none ever connected (PLAN 2.4).
 
-- [ ] `TopologyPublisher`: signal poll at the top of `wait` and `check`; one INFO line; FINAL
+- [x] `TopologyPublisher`: signal poll at the top of `wait` and `check`; one INFO line; FINAL
       (P4 replaces FINAL with DRAIN).
-- [ ] `AutoScalingServer.run_with_exceptions`: the P1/P2 loop shape, with the publisher in place of
+- [x] `AutoScalingServer.run_with_exceptions`: the P1/P2 loop shape, with the publisher in place of
       the autoscaler and no launched processes.
-- [ ] `docs/_include/signals.rst`: extend the paragraph to the autoscaling server.
-- [ ] Tests: unit — a signalled publisher neither plans nor publishes; integration — no relay,
+- [x] `docs/_include/signals.rst`: extend the paragraph to the autoscaling server.
+- [x] Tests: unit — a signalled publisher neither plans nor publishes; integration — no relay,
       SIGUSR1 → exit 0 within 10 s.
 - **Verify:** `uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py && uv run sphinx-build -W -q docs docs/_build`.
 - **Touches:** `src/hypershell/cluster/topology.py`, `docs/_include/signals.rst`,
   `tests/test_autoscale_drain.py`.
+- **Build notes (2026-11-29):**
+  - The server's no-relay stop (`AutoScalingServer.never_connected()`) waits until the publisher
+    itself has seen the signal (or ended), so it has stopped publishing before the server goes; the
+    wrapper reads `check_signal()` itself, as the publisher's flag is the publisher thread's.
+  - The wrapper's loop joins the publisher while it lives (a publisher failure is raised as
+    before), else the server, in `WAKE_INTERVAL` steps. A publisher still alive once the server
+    has ended is halted quietly if it was signalled (the drain is over), else stopped as before.
 
 ## Phase P4 — Idle relays are retired once the server drains (C1)
 **Satisfies:** R6, R7 (relay part), R8 (server with a relay) · **Depends on:** P3

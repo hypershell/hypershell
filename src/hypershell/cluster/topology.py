@@ -32,7 +32,8 @@ from dataclasses import dataclass, replace
 # Internal libs
 from hypershell.core.config import config, blame, ConfigurationError, PARAM_UNSET
 from hypershell.core.fsm import State, StateMachine
-from hypershell.core.thread import Thread, join_waking
+from hypershell.core.thread import Thread, join_waking, WAKE_INTERVAL
+from hypershell.core.signal import check_signal, SIGUSR1, SIGUSR2, SIGNAL_MAP
 from hypershell.core.tls import TLSConfig
 from hypershell.core.logging import Logger, INSTANCE
 from hypershell.core.dispatch import Dispatcher
@@ -313,7 +314,8 @@ class TopologyPublisher(StateMachine):
     topology on the dispatcher carries the count of checks finished, so a relay can tell that the
     server planned again, and the identities of every superseded relay, so it can retire. Neither
     makes a new version. The publisher never launches or terminates a client and never ends by
-    itself.
+    itself, except on SIGUSR1 or SIGUSR2: its wait and its check read the signal first, and from
+    then on it neither plans nor publishes, with `signalled` set. The signal is never reset.
     """
 
     dispatcher: Dispatcher
@@ -338,6 +340,7 @@ class TopologyPublisher(StateMachine):
     noted: Set[Tuple[str, str]]
     last_check: datetime
     wait_check: timedelta
+    signalled: bool = False
 
     state: TopologyPublisherState = TopologyPublisherState.START
     states = TopologyPublisherState
@@ -398,8 +401,17 @@ class TopologyPublisher(StateMachine):
                  f'distribution: {self.distribution.name.lower()}{order})')
         return TopologyPublisherState.CHECK
 
+    def stop_signalled(self: TopologyPublisher) -> bool:
+        """True once SIGUSR1 or SIGUSR2 has been received; the first time, `signalled` is set and logged."""
+        if not self.signalled and check_signal() in (SIGUSR1, SIGUSR2):
+            self.signalled = True
+            log.info(f'Autoscale stop ({SIGNAL_MAP[check_signal()]}: publishing no new targets)')
+        return self.signalled
+
     def wait(self: TopologyPublisher) -> TopologyPublisherState:
         """Wait for the period, a second at a time."""
+        if self.stop_signalled():
+            return TopologyPublisherState.FINAL
         waited = datetime.now() - self.last_check
         if waited > self.wait_check:
             return TopologyPublisherState.CHECK
@@ -418,6 +430,8 @@ class TopologyPublisher(StateMachine):
 
         The retired identities are taken from the same snapshot as the plan and go with either.
         """
+        if self.stop_signalled():
+            return TopologyPublisherState.FINAL
         self.last_check = datetime.now()
         group = self.current_group()
         loads = read_zone_loads(group, self.knobs, own=None, discover=True,
@@ -620,12 +634,38 @@ class AutoScalingServer(Thread):
         super().__init__(name='hypershell-cluster')
 
     def run_with_exceptions(self: AutoScalingServer) -> None:
-        """Start the server, then the publisher once scheduling starts; wait."""
+        """Start the server, then the publisher once scheduling starts; wait for the server to end.
+
+        The publisher and the server are joined together, in bounded steps: a publisher that fails
+        raises here, and a server that has ended halts the publisher. On SIGUSR1 or SIGUSR2 the server
+        drains its relays and ends; a server no relay ever connected to would wait for its first one,
+        so once the signal is seen it is stopped outright.
+        """
         self.server.start()
         self.server.wait_scheduling()
         self.publisher.start()
+        while self.server.is_alive():
+            if self.publisher.is_alive():
+                self.publisher.join(timeout=WAKE_INTERVAL)
+            else:
+                self.publisher.join()  # Raises the failure that ended it, if any.
+                self.server.join(timeout=WAKE_INTERVAL)
+            if self.never_connected():
+                log.debug('No relay ever connected - stopping server')
+                self.server.stop(wait=True)
+        if self.publisher.is_alive() and self.publisher.machine.signalled:
+            self.publisher.machine.halt()  # The drain is over: nothing is left to publish.
+        elif self.publisher.is_alive():
+            self.publisher.stop(wait=True)
         self.publisher.join()
         self.server.join()
+
+    def never_connected(self: AutoScalingServer) -> bool:
+        """True once the publisher has stopped on SIGUSR1 or SIGUSR2 (or ended) and no relay ever connected."""
+        publisher = self.publisher
+        return (check_signal() in (SIGUSR1, SIGUSR2) and self.server.is_alive()
+                and (publisher.machine.signalled or not publisher.is_alive())
+                and self.server.heartmonitor.machine.startup_phase)
 
     def stop(self: AutoScalingServer, wait: bool = False, timeout: int = None) -> None:
         """Stop the publisher, then the server."""
