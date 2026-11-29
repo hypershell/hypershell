@@ -248,7 +248,7 @@ def launched_rate(rate: Optional[float]) -> Optional[str]:
 @mark.parametrize('rate, word', [(5, '5'), (5.0, '5'), (0, '0'), (0.5, '0.5'), (2.5, '2.5'), (1e-05, '0.00001'),
                                  (1 / 3, '0.3333333333333333')])
 def test_launched_rate_word(rate: float, word: str) -> None:
-    """A whole rate is launched as an integer word (a 2.9.0a4 client reads it); any other as a plain decimal."""
+    """A whole rate is launched as an integer word; any other as a plain decimal (never with an exponent)."""
     assert launched_rate(rate) == word
     assert 'e' not in word.lower() and float(word) == rate
     if float(rate).is_integer():

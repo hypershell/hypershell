@@ -282,14 +282,26 @@ Options
     tasks need to manage their own output, you can specify a redirect as part of a ``--template``,
     or use ``--capture`` to capture these as ``.out`` and ``.err`` files.
 
-    These are stored local to the `client` under `<prefix>/lib/task/<uuid>.[out,err]`.
-    Task outputs can be automatically retrieved via SFTP, see `info`.
+    These are spooled local to the `client` under `<prefix>/lib/task/`, sharded by task id, and
+    stored at a destination when one is given (``-o``, else ``task.output``). Task outputs are read
+    back from where the task records them, see `info`.
+
+    A destination set by ``task.output`` turns capture on without this option, unless ``-o`` or
+    ``-e`` is given without it (the merged output streams, local only). Launched *clients* are
+    given ``--capture -o`` and the destination.
+
+    Mutually exclusive with ``--errors``.
 
 ``-o``, ``--output`` *PATH*
     File path for task outputs (default: <stdout>).
 
     If local only (not ``--ssh``, ``--mpi`` or ``--launcher``), then the *client* can redirect all
     *stdout* from tasks to some file *PATH* together.
+
+    With ``--capture``, in every mode, *PATH* is instead the destination for each task's captured
+    files, in place of ``task.output``: a ``file://`` or ``s3://`` URL template, or an absolute
+    directory (see `Captured Output`). A destination that cannot be used stops the cluster before
+    any task is submitted.
 
 ``-e``, ``--errors`` *PATH*
     File path for task errors (default: <stderr>).

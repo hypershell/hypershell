@@ -185,8 +185,8 @@ def zone_launch(cluster: AutoScalingCluster,
     `launcher_args` the zone's own, if it has any),
     so a client of this zone differs from one of the cluster's only in the zone it serves.
 
-    With `capture`, the clients capture each task's output (``--capture``); `output`, the relay's
-    output destination, reaches them in their environment, never as an option (see `client_launch`).
+    With `capture`, the clients capture each task's output (``--capture``), and `output`, the relay's
+    output destination, reaches them as ``-o`` beside it (see `client_launch`).
     """
     queue = cluster.server.queue.config
     args = [arg for group in (launcher_args or []) for arg in shlex.split(group)]

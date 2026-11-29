@@ -517,8 +517,8 @@ class RelayThread(Thread):
             Site clients, of every zone, capture each task's output (default: False).
 
         output (str, optional):
-            Output destination template every capturing site client is handed in its environment
-            (`task.output`); a task's files are stored there and its row records where they went.
+            Output destination template every capturing site client is handed as ``--capture -o``;
+            a task's files are stored there and its row records where they went.
     """
 
     cluster: AutoScalingCluster
@@ -1048,7 +1048,7 @@ APP_USAGE = f"""\
 Usage:
   hs relay [-h] [-H ADDR] [-p NUM] [--no-tls] [--zone NAME ...] [-N NUM] [--launcher CMD]
            [--launcher-args ARGS] [--remote-exe PATH] [--bind ADDR] [--advertise ADDR]
-           [--port NUM] [--database PATH]
+           [--port NUM] [--database PATH] [--capture [-o DEST]]
 
   Run relay for one site.\
 """
@@ -1102,6 +1102,10 @@ APP_HELP = f"""\
   that a newer relay at its site supersedes asks for no more work, launches no client,
   hands back the tasks no client has started, lets its clients finish, and exits.
 
+  Site clients capture each task's output with --capture, or when [task] output names a
+  destination for it; -o/--output given with --capture names the destination instead of
+  [task] output. Site clients are handed the destination as options (--capture -o).
+
   If the upstream server cannot be reached, the site keeps running and results are kept in
   the relay database; the relay connects again with backoff, then returns them before it
   asks for more work.
@@ -1128,6 +1132,8 @@ Options:
       --advertise     ADDR  Address site clients dial instead (default: by --bind).
       --port          NUM   Port of relay-local server (default: {DEFAULT_RELAY_PORT}).
       --database      PATH  Path to relay database (default: <lib>/relay/<host>.db).
+      --capture             Site clients capture task <stdout> and <stderr> (default: when task.output is set).
+  -o, --output        DEST  Destination for captured files, with --capture (default: task.output).
   -h, --help                Show this message and exit.\
 """
 
@@ -1178,6 +1184,13 @@ class RelayApp(ReadingMixin, Application):
 
     database: Optional[str] = None
     interface.add_argument('--database', default=database)
+
+    capture: bool = False
+    interface.add_argument('--capture', action='store_true')
+
+    # None when not given, so the option can be told from `task.output` (see `output`).
+    output_path: Optional[str] = None
+    interface.add_argument('-o', '--output', default=output_path, dest='output_path')
 
     # Refused: orphan recovery upstream rests on confirmation.
     no_confirm: bool = False
@@ -1254,7 +1267,7 @@ class RelayApp(ReadingMixin, Application):
                              period=self.site_period,
                              advertise=self.advertise_host,
                              remote_exe=self.client_exe,
-                             capture=self.output is not None,
+                             capture=self.capture or self.output is not None,
                              output=self.output)
         try:
             thread.start()
@@ -1271,6 +1284,8 @@ class RelayApp(ReadingMixin, Application):
             raise ArgumentError('A relay cannot run with --no-confirm (upstream failover rests on confirmation)')
         if self.advertise is not None and not self.advertise.strip():
             raise ArgumentError('Expected an address for --advertise (given an empty value)')
+        if self.output_path is not None and not self.capture:
+            raise ArgumentError('Cannot specify -o/--output without --capture (a relay has no merged output stream)')
         if upstream_key() == DEFAULT_AUTH:
             log.warning('Using default upstream key - do not use this in production!')
         if self.no_tls or not config.relay.upstream.tls.get('enabled', True):
@@ -1298,11 +1313,15 @@ class RelayApp(ReadingMixin, Application):
 
     @functools.cached_property
     def output(self: RelayApp) -> Optional[str]:
-        """The output destination (`task.output`) site clients store captured output at, checked; None if unset.
+        """The output destination site clients store captured output at, checked; None if there is none.
 
-        A relay has no ``--capture``: its site clients capture exactly when a destination is set, so
-        their output is reachable from wherever the destination is, upstream included.
+        It is -o/--output given with --capture, else `task.output` (not read when the option is given).
+        A destination set by `task.output` alone turns the site clients' capture on, so a relay can be
+        described by its configuration alone, and their output is reachable from wherever the
+        destination is, upstream included.
         """
+        if self.capture and self.output_path is not None:
+            return output_io.option_destination(self.output_path)
         return output_io.configured_destination()
 
     @functools.cached_property

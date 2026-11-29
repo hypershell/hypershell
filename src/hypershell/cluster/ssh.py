@@ -183,8 +183,8 @@ class SSHCluster(Thread):
             Track CPU cores and memory usage of each task (default: False).
 
         output (str, optional):
-            Output destination template (`task.output`) handed to the launched clients by
-            environment when they capture (default: none, the clients' own configuration).
+            Output destination template handed to the launched clients as ``--capture -o``
+            when they capture (default: none, the clients' own configuration).
 
         client_timeout (int, optional):
             Timeout in seconds before disconnecting from server.
@@ -321,7 +321,7 @@ class SSHCluster(Thread):
                           client_cores=client_cores, client_memory=client_memory,
                           client_timeout=client_timeout, task_timeout=task_timeout,
                           ratelimit=ratelimit, tls_enabled=tls is not None, zone=zone,
-                          output=output if (capture or monitor) else None)
+                          output=output if capture else None)
             for host in self.hosts
         ]
         super().__init__(name='hypershell-cluster')

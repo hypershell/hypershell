@@ -93,3 +93,20 @@ Options
 
     The default is named for the host, since a home directory is often shared between hosts.
     A node-local disk is a good place for it. See also ``relay.database``.
+
+``--capture``
+    Site *clients* capture each task's <stdout> and <stderr> (default: when ``task.output`` is set).
+
+    Each task's files are spooled on the node that ran it and stored at the destination, if there
+    is one (``-o``, else ``task.output``), and the row upstream records where they went. A
+    ``task.output`` in the relay's configuration turns capture on without this option. See also
+    ``task.output``.
+
+``-o``, ``--output`` *DEST*
+    Destination for the site *clients'* captured files, with ``--capture`` (default:
+    ``task.output``).
+
+    A ``file://`` or ``s3://`` URL template, or an absolute directory, used in place of
+    ``task.output``, which is then not read. Site *clients* are given it as ``--capture -o``. A
+    relay has no merged output stream, so ``-o`` without ``--capture`` is refused, as is a
+    destination that cannot be used, before the relay starts.

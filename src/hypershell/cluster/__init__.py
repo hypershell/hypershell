@@ -61,7 +61,7 @@ APP_USAGE = """\
 Usage:
   hs cluster [-h] [FILE | --from-json SPEC | --restart | --forever] [--repeat | --update] [-N NUM] [-t CMD] [-b SIZE] [-w SEC]
              [-c NUM] [-m MEM] [-W SEC] [--initdb | --no-db [--no-confirm]] [-d SEC] [-T SEC] [-C NUM] [-M MEM] [-S SEC] [-R NUM] [-Q SEC]
-             [-H ADDR] [--advertise ADDR] [-p PORT] [-r NUM [--eager]] [-f PATH] [--capture | [-o PATH] [-e PATH]] [--monitor] [--zone NAME]
+             [-H ADDR] [--advertise ADDR] [-p PORT] [-r NUM [--eager]] [-f PATH] [--capture [-o DEST] | [-o PATH] [-e PATH]] [--monitor] [--zone NAME]
              [--ssh [HOST... | --ssh-group NAME] [--env] | --mpi | --launcher=ARGS...]
              [--autoscaling [MODE] [-P SEC] [-F VALUE] [-I NUM] [-X NUM] [-Y NUM]]
              [--no-tls | [--tls-ca PATH] [--tls-cert PATH] [--tls-key PATH]]
@@ -106,13 +106,14 @@ Options:
   -E, --env                     Send environment variables.
       --remote-exe     PATH     Path to executable on remote hosts.
   -d, --delay-start    SEC      Client start-up delay; seconds, 30s, 1h30m or [D-]HH:MM:SS; --delay-start=-10m is random up to 10m (default: {DEFAULT_DELAY}).
-      --capture                 Capture individual task <stdout> and <stderr>.
+      --capture                 Capture individual task <stdout> and <stderr> (default: when task.output is set).
       --monitor                 Capture cores and memory used by tasks.
   -c, --cores          NUM      Required cores per task (default: none).
   -m, --memory         MEM      Required memory per task; K/M/G/T[B|iB] are powers of 1024 (default: none).
   -C, --client-cores   NUM      Limit available cores for client (default: all cores).
   -M, --client-memory  MEM      Memory limit per client; K/M/G/T[B|iB] are powers of 1024 (default: all memory).
-  -o, --output         PATH     File path for task outputs (default: <stdout>).
+  -o, --output         PATH     File path for task outputs (default: <stdout>); with --capture,
+                                destination for captured files (default: task.output).
   -e, --errors         PATH     File path for task errors (default: <stderr>).
   -f, --failures       PATH     File path to write failed task args (default: <none>).
   -T, --timeout        SEC      Shutdown clients if no tasks received; seconds, 1h30m, 1.5h or [D-]HH:MM:SS (default: never).
@@ -290,7 +291,8 @@ class ClusterApp(ReadingMixin, Application):
     # Seconds from `server.evict` (any duration form), read when the arguments are checked.
     evict_after: int | float = DEFAULT_EVICT
 
-    # Output destination (`task.output`) for launched clients, checked with the arguments when capturing.
+    # Output destination for the clients, checked with the arguments: -o/--output given with --capture,
+    # else `task.output` (which turns capture on, unless -o or -e is given without --capture).
     output: Optional[str] = None
 
     exceptions = {
@@ -316,7 +318,7 @@ class ClusterApp(ReadingMixin, Application):
         """Run local cluster."""
         if self.host not in ('localhost', '127.0.0.1'):
             raise ArgumentError(f'Refusing to bind to non-local host {self.host} for local cluster')
-        run_local(**options, port=self.port,
+        run_local(**options, port=self.port, output=self.output,
                   redirect_output=self.output_stream, redirect_errors=self.errors_stream)
 
     def run_launch(self: ClusterApp, **options) -> None:
@@ -417,16 +419,21 @@ class ClusterApp(ReadingMixin, Application):
             raise ArgumentError('Cannot use --advertise with a local cluster (no launched clients)')
         if self.advertise is not None and not self.advertise.strip():
             raise ArgumentError('Expected an address for --advertise (given an empty value)')
-        if self.output_path and self.mode != 'local':
+        if self.output_path and not self.capture and self.mode != 'local':
             raise ArgumentError('Cannot specify -o/--output PATH with remote clients')
         if self.errors_path and self.mode != 'local':
             raise ArgumentError('Cannot specify -e/--errors PATH with remote clients')
-        if self.capture and self.output_path:
-            raise ArgumentError('Cannot specify -c/--capture with -o/--output')
         if self.capture and self.errors_path:
             raise ArgumentError('Cannot specify -c/--capture with -e/--error')
-        if self.capture or self.monitor:
-            self.output = output_io.configured_destination()  # Refused here, before any task is submitted
+        # Refused here, before any task is submitted; -o/--output with --capture takes the place of `task.output`.
+        # A destination from `task.output` turns capture on, unless -o or -e asks for the merged streams.
+        merged = bool(self.output_path or self.errors_path) and not self.capture
+        if self.capture and self.output_path is not None:
+            self.output = output_io.option_destination(self.output_path)
+        elif not merged or self.monitor:
+            self.output = output_io.configured_destination()
+            if self.output is not None and not merged:
+                self.capture = True
         if self.in_memory and self.forever_mode:
             raise ArgumentError('Using --forever with --no-db is invalid')
         if self.in_memory and self.restart_mode:
@@ -499,7 +506,7 @@ class ClusterApp(ReadingMixin, Application):
     @cached_property
     def output_stream(self: ClusterApp) -> IO:
         """IO stream to write task outputs."""
-        return sys.stdout if not self.output_path else open(self.output_path, mode='w')
+        return sys.stdout if (not self.output_path or self.capture) else open(self.output_path, mode='w')
 
     @cached_property
     def errors_stream(self: ClusterApp) -> IO:

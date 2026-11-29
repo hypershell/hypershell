@@ -61,9 +61,11 @@ A few common environment variables are defined for every task.
     Absolute file path where resource metrics are written (if defined).
 
 .. versionchanged:: 2.10.0
-   These paths name the task's spool files under the site's ``lib/task/`` directory, sharded by
-   the last four hex digits of the task id (``lib/task/<xx>/<yy>/<id>.out``), so that no directory
-   holds more than 256 entries above the files. Before, every file was in ``lib/task/`` itself.
+   While the client captures a file (``--capture`` for ``TASK_OUTPATH`` and ``TASK_ERRPATH``,
+   ``--monitor`` for ``TASK_CSVPATH``), its path names the task's spool file under the site's
+   ``lib/task/`` directory, sharded by the last four hex digits of the task id
+   (``lib/task/<xx>/<yy>/<id>.out``), so that no directory holds more than 256 entries above the
+   files. Otherwise it names ``lib/task/<id>.out`` (and ``.err``, ``.csv``), as before.
 
 ``TASK_SLOT``
     Zero-based execution slot of the task's executor (``0 .. N-1`` for a client

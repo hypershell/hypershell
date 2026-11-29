@@ -42,6 +42,8 @@ Description
    ``--remote-exe`` (:pr:`121`): site clients are launched as the relay's own ``hs``, not the legacy
    ``hyper-shell``.
 
+.. versionadded:: 2.10.0
+   ``--capture`` and ``-o``/``--output`` (see :ref:`captured output at a site <cli_relay_output>`).
 
 .. _cli_relay_topology:
 
@@ -130,13 +132,14 @@ Captured output at a site
 
 .. versionadded:: 2.10.0
 
-A relay has no ``--capture``. Its site *clients* capture each task's output exactly when the relay
-has a destination for it: set ``task.output`` where the relay reads its configuration (its file, or
-``HYPERSHELL_TASK_OUTPUT`` in its environment) and every site *client*, of every zone, is launched
-with ``--capture`` and handed that destination in its environment, never as an option. Each task's
-files are spooled on the node that ran it and stored at the destination when it ends, and the row
-upstream records the stored location, so ``hs info --stdout`` / ``--stderr`` on the upstream side
-reads it from there. Use a destination both sides reach: an ``s3://`` location (see
+Describe a relay's captured output in its configuration, as the rest of a relay deployment is:
+set ``task.output`` where the relay reads its configuration (its file, or ``HYPERSHELL_TASK_OUTPUT``
+in its environment), and every site *client*, of every zone, captures each task's output and stores
+it there, with no option needed. Each site *client* is launched with ``--capture -o`` and the
+destination on its command line, so it never needs a ``task.output`` of its own. Each task's files
+are spooled on the node that ran it and stored at the destination when it ends, and the row upstream
+records the stored location, so ``hs info --stdout`` / ``--stderr`` on the upstream side reads it
+from there. Use a destination both sides reach: an ``s3://`` location (see
 :ref:`object storage <config_captured_output_s3>`), or a filesystem path mounted at both.
 
 .. code-block:: toml
@@ -152,6 +155,15 @@ an ``s3://`` destination come from the standard AWS configuration and must reach
 too, through the environment the launcher passes on or the nodes' own AWS configuration. A
 destination that does not begin with a known scheme or ``/`` stops the relay before it starts
 (exit status 3). Without ``task.output``, site *clients* capture nothing, as before.
+
+For a one-off run, ``--capture`` turns capture on from the command line (into each site *client*'s
+own spool, without a destination), and ``--capture -o DEST`` names the destination in place of
+``task.output``, which is then not read. A relay has no merged output stream, so ``-o`` without
+``--capture`` is refused, as is a destination given by ``-o`` that cannot be used (exit status 2).
+
+.. versionchanged:: 2.10.0
+   ``--capture`` and ``-o``/``--output``. Site *clients* are handed the destination as
+   ``--capture -o`` on their command line, not in their environment.
 
 What a relay does not do
 ------------------------

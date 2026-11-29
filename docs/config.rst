@@ -131,18 +131,24 @@ Captured Output
 With ``--capture`` (and ``--monitor``), a client writes each task's standard output, standard error
 and resource metrics to files of their own, and the task records where they are, so that
 ``hs info --stdout``, ``--stderr`` and ``--perf`` (and ``hs run``) can show them later from any host
-that can reach them. These options remain the switch: without them nothing is written, and
-``-o``/``-e`` still redirect every task's output to one place.
+that can reach them. A destination set by ``task.output`` (below) also turns capture on, for
+``hs client``, ``hs cluster`` and ``hs relay`` alike, unless the command line asks for the merged
+output streams instead: ``-o`` or ``-e`` given without ``--capture`` redirects every task's output to
+one place, as before, and captures nothing. With neither, nothing is written.
 
 **The spool.** A client always writes a task's files on its own host first, in the site's
 ``lib/task/`` directory, sharded by the last four hex digits of the task id, as in
 ``lib/task/9f/3a/<id>.out``. Two levels of 256 directories keep any one directory small even for
 millions of tasks. The task's ``TASK_OUTPATH``, ``TASK_ERRPATH`` and ``TASK_CSVPATH`` name these
-files. With no destination configured the spool is the output, and the task records these paths.
+files while the client captures them (without capture they name the flat paths directly under
+``lib/task/``, as before 2.10, which a task may write itself). With no destination the spool is the
+output, and the task records these paths.
 
 **A destination.** Set ``task.output`` to send each finished task's files somewhere else: a
 directory on a shared filesystem, given as a ``file://`` URL or a plain absolute path. When the task
 ends the client copies its files there, sharded the same way, and the task records the copy's path.
+For one run, ``--capture -o DEST`` on ``hs client``, ``hs cluster`` or ``hs relay`` names the
+destination instead, and ``task.output`` is then not read.
 
 .. code-block:: toml
 
@@ -154,13 +160,15 @@ arguments, with these named fields: ``{id}``, ``{attempt}``, ``{group}``, ``{cli
 ``{slot}`` and ``{slot_count}`` (see :ref:`templates <templates>`). A ``file://`` destination names
 this host (``file:///path`` or ``file://localhost/path``).
 
-A value that does not begin with a known scheme or ``/`` stops ``hs cluster`` or ``hs client``
-before any task is submitted or run (exit status 3), naming where the value came from. If a task's
-destination cannot be expanded, or a file cannot be stored, the client logs an error and the task
-keeps its spool path: its output is never lost and its exit status is its own.
+A ``task.output`` that does not begin with a known scheme or ``/`` stops ``hs cluster``,
+``hs client`` or ``hs relay`` before any task is submitted or run (exit status 3), naming where the
+value came from; the same value given by ``-o`` is a usage error naming the option (exit status 2).
+If a task's destination cannot be expanded, or a file cannot be stored, the client logs an error and
+the task keeps its spool path: its output is never lost and its exit status is its own.
 
-``hs cluster`` hands its destination to the clients it launches through their environment
-(``HYPERSHELL_TASK_OUTPUT``), never as an option, in every launch mode.
+``hs cluster`` hands its destination to the clients it launches on their command line, as
+``--capture -o DEST``, in every launch mode, so a client does not read a ``task.output`` of its own.
+A client too old to take the option fails at launch rather than ignoring the destination.
 
 The destination names its scheme as a URL does, and the task records a location of the same kind:
 
@@ -199,8 +207,7 @@ the output is read; without it, a client given an ``s3://`` destination does not
 
 .. code-block:: shell
 
-    export HYPERSHELL_TASK_OUTPUT='s3://my-bucket/campaign/{group}/'
-    hs cluster tasks.in -N16 --launcher=srun --capture
+    hs cluster tasks.in -N16 --launcher=srun --capture -o 's3://my-bucket/campaign/{group}/'
 
 If an upload fails (no such bucket, access denied, the store out of reach), the client logs an
 error naming the task and the location, and the task records its spool path, so ``hs info`` still
@@ -255,15 +262,16 @@ and nothing is ever removed.
 The count is kept by each client process: a client that exits leaves the files it still keeps, and
 a file whose upload failed stays, since its task records the spool path. A client launched by
 ``hs cluster`` reads ``task.spool_keep`` from its configuration files or its environment, like any
-other key.
+other key; only the destination is handed to it on its command line.
 
 Relays
 ^^^^^^
 
-A relay's site clients capture output when the relay has ``task.output`` set, and store it there;
-the upstream rows record those locations, so a destination both sides reach (such as an ``s3://``
-location) makes output that ran at a site readable upstream. See
-:ref:`captured output at a site <cli_relay_output>`.
+A relay's site clients capture output when the relay has ``task.output`` set, or is given
+``--capture`` (with ``-o DEST``, that destination instead), and store it there; the relay hands them
+the destination as ``--capture -o DEST``. The upstream rows record those locations, so a destination
+both sides reach (such as an ``s3://`` location) makes output that ran at a site readable upstream.
+See :ref:`captured output at a site <cli_relay_output>`.
 
 Compatibility
 ^^^^^^^^^^^^^
@@ -271,8 +279,9 @@ Compatibility
 Rows written by earlier releases hold flat paths (``lib/task/<id>.out``); they are read where they
 are, as before, and nothing is moved or re-sharded. The converse does not hold: ``hs info`` of a
 2.9 release cannot read a sharded spool path or an ``s3://`` location written by 2.10, so read
-2.10 output with 2.10. A client of an earlier release reads no destination: it writes flat paths
-in its own ``lib/task/``, as it always did.
+2.10 output with 2.10. A client of an earlier release launched by a 2.10 ``hs cluster`` or relay
+that has a destination does not start: it refuses ``--capture -o`` together, so the launch fails
+(``hs cluster`` exits 5) rather than the destination being dropped.
 
 ------
 

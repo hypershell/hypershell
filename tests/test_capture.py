@@ -100,15 +100,15 @@ def test_no_capture_records_no_paths(temp_site: Path) -> None:
     assert stdout == 'out-0'
     row, = list_rows()
     assert row['outpath'] is None and row['errpath'] is None and row['csvpath'] is None
-    assert not [path for path in (site_lib(temp_site) / 'task').rglob('*') if path.is_file()]  # Nothing spooled
+    assert not list((site_lib(temp_site) / 'task').rglob('*'))  # Nothing spooled: no file, no shard directory
     rc, _, stderr = main(['hs', 'info', row['id'], '--stdout'])
     assert rc == exit_status.runtime_error and 'unavailable' in stderr
 
 
 @mark.integration
 def test_task_writes_its_spool_path_without_capture(temp_site: Path) -> None:
-    """Without `--capture`, a task may still write `$TASK_OUTPATH` itself: its shard directory exists when it
-    starts, the task succeeds, and the file is where the variable named it."""
+    """Without `--capture`, a task may still write `$TASK_OUTPATH` itself: the variable names the flat path
+    directly under `lib/task/`, as before 2.10, which exists; the task succeeds and the file is there."""
     taskfile = create_taskfile(temp_site, ['printf written > "$TASK_OUTPATH"'])
     rc, _, stderr = main(['hs', 'cluster', str(taskfile)])
     assert rc == exit_status.success, stderr
@@ -116,7 +116,22 @@ def test_task_writes_its_spool_path_without_capture(temp_site: Path) -> None:
     assert row['exit_status'] == 0
     assert row['outpath'] is None  # Not captured: not recorded
     spool = site_lib(temp_site) / 'task'
-    assert spool.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out').read_text() == 'written'
+    assert spool.joinpath(f'{row["id"]}.out').read_text() == 'written'
+    assert [path.name for path in spool.iterdir()] == [f'{row["id"]}.out']  # No shard directory
+
+
+@mark.integration
+def test_task_paths_follow_what_is_captured(temp_site: Path) -> None:
+    """Each `TASK_*PATH` names the sharded spool file when the client writes that file (`--capture` for the
+    streams, `--monitor` for the metrics), else the flat path."""
+    taskfile = create_taskfile(temp_site, ['echo "$TASK_OUTPATH $TASK_ERRPATH $TASK_CSVPATH" >&2'])
+    rc, _, stderr = main(['hs', 'cluster', str(taskfile), '--monitor', '-e', str(Path(temp_site) / 'err.txt')])
+    assert rc == exit_status.success, stderr
+    row, = list_rows()
+    spool, task_id = site_lib(temp_site) / 'task', row['id']
+    outpath, errpath, csvpath = (Path(temp_site) / 'err.txt').read_text().split()
+    assert (outpath, errpath) == (str(spool / f'{task_id}.out'), str(spool / f'{task_id}.err'))
+    assert csvpath == row['csvpath'] == str(spool.joinpath(*output_io.shard(task_id), f'{task_id}.csv'))
 
 
 def set_path(task_id: str, column: str, value: str) -> None:
@@ -391,16 +406,163 @@ def test_output_expansion_failure_keeps_spool(temp_site: Path) -> None:
 @mark.integration
 @mark.parametrize('value', ['ftp://nowhere/', 'relative/out', 'file://node7/out'])
 def test_bad_destination_refused(temp_site: Path, value: str) -> None:
-    """A destination that cannot be used stops `hs cluster` and `hs client` before any task is submitted or run."""
+    """A destination that cannot be used stops `hs cluster` and `hs client` before any task is submitted or run,
+    with or without `--capture` (a configured destination turns capture on); only the merged output streams
+    (`-o` or `-e` without `--capture`) leave it unread."""
     env = {**os.environ, 'HYPERSHELL_TASK_OUTPUT': value}
     taskfile = create_taskfile(temp_site, ['echo never'])
     for argv in (['hs', 'cluster', str(taskfile), '--capture'], ['hs', 'cluster', str(taskfile), '--monitor'],
+                 ['hs', 'cluster', str(taskfile)], ['hs', 'cluster', str(taskfile), '--launcher', 'srun'],
                  ['hs', 'cluster', str(taskfile), '--capture', '--launcher', 'srun'],
-                 ['hs', 'client', '--capture', '-T', '1', '--no-tls']):
+                 ['hs', 'client', '--capture', '-T', '1', '--no-tls'], ['hs', 'client', '-T', '1', '--no-tls']):
         proc = run(argv, stdout=PIPE, stderr=PIPE, env=env, timeout=60)
         assert proc.returncode == exit_status.bad_config, proc.stderr.decode()
         assert b'Bad task.output destination (from: HYPERSHELL_TASK_OUTPUT)' in proc.stderr
         assert b'Traceback' not in proc.stderr
     assert main(['hs', 'list', '--count'])[1] == '0'  # Refused before submitting
-    rc, stdout, stderr = main(['hs', 'cluster', str(taskfile)])  # Not capturing: the destination is never read
-    assert rc == exit_status.success and stdout == 'never', stderr
+    merged = Path(temp_site) / 'merged.txt'
+    proc = run(['hs', 'cluster', str(taskfile), '-o', str(merged)], stdout=PIPE, stderr=PIPE, env=env, timeout=60)
+    assert proc.returncode == exit_status.success, proc.stderr.decode()  # The merged stream: never read
+    assert merged.read_text() == 'never\n'
+
+
+@mark.integration
+def test_output_option_wins(temp_site: Path) -> None:
+    """`hs cluster --capture -o DEST` stores each task's files under DEST, and `task.output` is not read: here it
+    names a variable that is not set, which reading would refuse."""
+    out = Path(temp_site) / 'opt'
+    taskfile = create_taskfile(temp_site, list(TASKS))
+    env = {**quiet_env(), 'HYPERSHELL_TASK_OUTPUT_ENV': 'UNSET_CAMPAIGN_OUTPUT'}
+    env.pop('UNSET_CAMPAIGN_OUTPUT', None)
+    proc = run(['hs', 'cluster', str(taskfile), '-N2', '--capture', '-o', f'file://{out}/{{group}}/'],
+               stdout=PIPE, stderr=PIPE, env=env, timeout=120)
+    assert proc.returncode == exit_status.success, proc.stderr.decode()
+    assert proc.stdout == b''  # With --capture, -o is the destination, not the merged output stream
+    for row in list_rows():
+        assert row['outpath'] == str(out.joinpath('0', *output_io.shard(row['id']), f'{row["id"]}.out'))
+        assert Path(row['outpath']).read_bytes() == out_bytes(TASKS[row['args']])
+
+
+@mark.integration
+@mark.parametrize('given', ['variable', 'implied', 'option'])
+def test_launched_clients_take_the_destination(temp_site: Path, given: str) -> None:
+    """Launched clients store under the destination the cluster hands them as `--capture -o`, while they still
+    inherit the `task.output_env` form the cluster resolved (or, with -o, never read); a configured destination
+    alone turns capture on."""
+    out = Path(temp_site) / 'out'
+    taskfile = create_taskfile(temp_site, list(TASKS))
+    env = {**quiet_env(), 'HYPERSHELL_TASK_OUTPUT_ENV': 'CAMPAIGN_OUTPUT', 'CAMPAIGN_OUTPUT': f'file://{out}/'}
+    options = {'variable': ['--capture'], 'implied': [], 'option': ['--capture', '-o', f'file://{out}/option/']}[given]
+    proc = run(['hs', 'cluster', str(taskfile), '-N1', '--launcher=env', '-H', '127.0.0.1', *options],
+               stdout=PIPE, stderr=PIPE, env=env, timeout=120)
+    assert proc.returncode == exit_status.success, proc.stderr.decode()
+    rows = list_rows()
+    assert len(rows) == len(TASKS)
+    base = out / 'option' if given == 'option' else out
+    for row in rows:
+        assert row['exit_status'] == 0
+        assert row['outpath'] == str(base.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out'))
+        assert Path(row['outpath']).read_bytes() == out_bytes(TASKS[row['args']])
+
+
+@mark.integration
+@mark.parametrize('argv, message', [
+    pytest.param(['--capture', '-o', 'relative/out'], 'Bad -o/--output destination', id='relative'),
+    pytest.param(['--capture', '-o', 'ftp://nowhere/'], 'Bad -o/--output destination', id='scheme'),
+    pytest.param(['--capture', '-o', 'ftp://nowhere/', '--launcher=srun'], 'Bad -o/--output destination',
+                 id='scheme-launched'),
+    pytest.param(['--capture', '-o', ''], 'Expected a destination for -o/--output', id='empty'),
+    pytest.param(['--capture', '-e', 'errors.txt'], 'Cannot specify -c/--capture with -e/--error', id='errors'),
+    pytest.param(['-o', 'merged.txt', '--launcher=srun'], 'Cannot specify -o/--output PATH with remote clients',
+                 id='merged-remote'),
+])
+def test_output_option_refused(temp_site: Path, argv: List[str], message: str) -> None:
+    """A destination given by -o that cannot be used, and the combinations still refused, stop `hs cluster` with
+    a usage error naming the option before any task is submitted; `task.output` is not read."""
+    taskfile = create_taskfile(temp_site, ['echo never'])
+    env = {**os.environ, 'HYPERSHELL_TASK_OUTPUT': 'ftp://never-read/'}
+    proc = run(['hs', 'cluster', str(taskfile), *argv], stdout=PIPE, stderr=PIPE, env=env, timeout=60, cwd=temp_site)
+    assert proc.returncode == exit_status.bad_argument, proc.stderr.decode()
+    assert message.encode() in proc.stderr and b'task.output' not in proc.stderr
+    assert main(['hs', 'list', '--count'])[1] == '0'
+
+
+@mark.integration
+@mark.parametrize('argv, message', [
+    pytest.param(['--capture', '-o', 'relative/out'], 'Bad -o/--output destination', id='relative'),
+    pytest.param(['--capture', '-e', 'errors.txt'], 'Cannot specify --capture with --errors', id='errors'),
+])
+def test_client_output_option_refused(temp_site: Path, argv: List[str], message: str) -> None:
+    """`hs client` refuses a destination given by -o that cannot be used, naming the option, before it connects."""
+    env = {**os.environ, 'HYPERSHELL_TASK_OUTPUT': 'ftp://never-read/'}
+    proc = run(['hs', 'client', '-T', '1', '--no-tls', *argv], stdout=PIPE, stderr=PIPE, env=env, timeout=60,
+               cwd=temp_site)
+    assert proc.returncode == exit_status.bad_argument, proc.stderr.decode()
+    assert message.encode() in proc.stderr and b'Traceback' not in proc.stderr
+
+
+def write_config(site: Path, text: str) -> Dict[str, str]:
+    """Write a configuration file in the site; the environment that points at it."""
+    path = Path(site) / 'config.toml'
+    path.write_text(text)
+    return {**quiet_env(), 'HYPERSHELL_CONFIG_FILE': str(path)}
+
+
+@mark.integration
+def test_configured_destination_turns_capture_on(temp_site: Path) -> None:
+    """With only `task.output` in a configuration file, `hs cluster` captures to it, with no `--capture`."""
+    out = Path(temp_site) / 'out'
+    env = write_config(temp_site, f'[task]\noutput = "file://{out}/"\n')
+    taskfile = create_taskfile(temp_site, list(TASKS))
+    proc = run(['hs', 'cluster', str(taskfile), '-N2'], stdout=PIPE, stderr=PIPE, env=env, timeout=120)
+    assert proc.returncode == exit_status.success, proc.stderr.decode()
+    assert proc.stdout == b''  # Captured, not on the cluster's own stream
+    rows = list_rows()
+    assert len(rows) == len(TASKS)
+    for row in rows:
+        assert row['outpath'] == str(out.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out'))
+        assert Path(row['outpath']).read_bytes() == out_bytes(TASKS[row['args']])
+
+
+@mark.integration
+@mark.parametrize('option', ['-o', '-e'])
+def test_merged_streams_win_over_configured_destination(temp_site: Path, option: str) -> None:
+    """`-o` or `-e` given without `--capture` is the merged output stream, even with `task.output` set: nothing is
+    captured or stored, and the rows record no paths."""
+    out = Path(temp_site) / 'out'
+    env = write_config(temp_site, f'[task]\noutput = "file://{out}/"\n')
+    merged = Path(temp_site) / 'merged.txt'
+    taskfile = create_taskfile(temp_site, ['echo out-0', 'echo err-0 >&2'])
+    proc = run(['hs', 'cluster', str(taskfile), option, str(merged)], stdout=PIPE, stderr=PIPE, env=env, timeout=120)
+    assert proc.returncode == exit_status.success, proc.stderr.decode()
+    assert merged.read_text() == ('out-0\n' if option == '-o' else 'err-0\n')
+    assert all(row['outpath'] is None and row['errpath'] is None for row in list_rows())
+    assert not out.exists()
+    assert not list((site_lib(temp_site) / 'task').rglob('*'))
+
+
+@mark.integration
+def test_client_configured_destination_turns_capture_on(temp_site: Path) -> None:
+    """`hs client` with only `task.output` in its configuration captures each task to it, with no `--capture`."""
+    from tests.conftest import free_port
+    out = Path(temp_site) / 'out'
+    env = {**write_config(temp_site, f'[task]\noutput = "file://{out}/"\n'), 'HYPERSHELL_SERVER_AUTH': 'k' * 32}
+    port = str(free_port())
+    taskfile = create_taskfile(temp_site, list(TASKS))
+    server = Popen(['hs', 'server', str(taskfile), '-H', 'localhost', '-p', port, '--no-tls'],
+                   stdout=DEVNULL, stderr=PIPE, stdin=DEVNULL, env=env)
+    try:
+        client = run(['hs', 'client', '-H', 'localhost', '-p', port, '--no-tls', '-N2', '-d', '1'],
+                     stdout=PIPE, stderr=PIPE, stdin=DEVNULL, env=env, timeout=120)
+        assert client.returncode == exit_status.success, client.stderr.decode()
+        assert client.stdout == b''
+        assert server.wait(timeout=60) == exit_status.success, server.stderr.read().decode()
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+    rows = list_rows()
+    assert len(rows) == len(TASKS)
+    for row in rows:
+        assert row['outpath'] == str(out.joinpath(*output_io.shard(row['id']), f'{row["id"]}.out'))
+        assert Path(row['outpath']).read_bytes() == out_bytes(TASKS[row['args']])

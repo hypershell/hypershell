@@ -101,15 +101,21 @@ def test_open_spool_makes_parents(tmp_path: Path) -> None:
 
 
 @mark.unit
-def test_task_env_names_spool(reader_lib: Path) -> None:
-    """A task's `TASK_*PATH` variables name its sharded spool files."""
+@mark.parametrize('capture, monitor', [(False, False), (True, False), (False, True), (True, True)])
+def test_task_env_names_spool(reader_lib: Path, capture: bool, monitor: bool) -> None:
+    """A task's `TASK_*PATH` variables name its sharded spool files for what the client writes, and the flat
+    paths of releases before 2.10 for the rest."""
     from hypershell.client import task_env
     from hypershell.data.model import Task
     task = Task.new(args='echo hello')
-    env = task_env(task)
-    for name, ext in [('TASK_OUTPATH', 'out'), ('TASK_ERRPATH', 'err'), ('TASK_CSVPATH', 'csv')]:
-        assert env[name] == output_io.spool_path(task.id, ext)
-        assert env[name].startswith(str(reader_lib / output_io.shard(task.id)[0]))
+    env = task_env(task, capture=capture, monitor=monitor)
+    for name, ext, written in [('TASK_OUTPATH', 'out', capture), ('TASK_ERRPATH', 'err', capture),
+                               ('TASK_CSVPATH', 'csv', monitor)]:
+        if written:
+            assert env[name] == output_io.spool_path(task.id, ext)
+            assert env[name].startswith(str(reader_lib / output_io.shard(task.id)[0]))
+        else:
+            assert env[name] == output_io.flat_path(task.id, ext) == str(reader_lib / f'{task.id}.{ext}')
 
 
 @mark.unit
@@ -348,13 +354,45 @@ def test_configured_destination_variants(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @mark.unit
-def test_prepare_spool(tmp_path: Path) -> None:
-    """The task's shard directory is made (again harmlessly), and is the one its spool paths name."""
-    task_id = 'abcdef0123456789'
-    for _ in range(2):
-        directory = output_io.prepare_spool(task_id, root=str(tmp_path))
-        assert Path(directory).is_dir()
-    assert directory == os.path.dirname(output_io.spool_path(task_id, 'out', root=str(tmp_path)))
+def test_configured_destination_two_forms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two forms of `task.output` in one place are refused with cmdkit's own words, naming the place."""
+    from cmdkit.config import ConfigurationError
+    given = Configuration(default={'task': {'output': '<none>'}},
+                          env={'task': {'output': 'file:///a/', 'output_env': 'CAMPAIGN_OUTPUT'}})
+    with pytest.raises(ConfigurationError, match=r"^task.output could not be resolved: 'output' has more than one "
+                                                 r"variant \(from: HYPERSHELL_TASK_OUTPUT"):
+        output_io.configured_destination(given)
+
+
+@mark.unit
+def test_configured_destination_hides_command_output() -> None:
+    """A failing `task.output_eval` is named by the error's type only, never its text (a command's output)."""
+    from cmdkit.config import ConfigurationError
+    given = Configuration(default={'task': {'output': '<none>'}},
+                          env={'task': {'output_eval': 'echo secret-text >&2; exit 3'}})
+    with pytest.raises(ConfigurationError) as caught:
+        output_io.configured_destination(given)
+    assert 'secret-text' not in str(caught.value)
+    assert str(caught.value).startswith('task.output could not be resolved: ')
+
+
+@mark.unit
+@mark.parametrize('value, message', [
+    ('/scratch/{group}/', None),
+    ('file:///scratch/', None),
+    ('scratch/out', 'Bad -o/--output destination: .*must begin with a scheme'),
+    ('ftp://nope/', 'Bad -o/--output destination: No backend for scheme "ftp://"'),
+    ('', 'Expected a destination for -o/--output with --capture'),
+    ('  ', 'Expected a destination for -o/--output with --capture'),
+])
+def test_option_destination(value: str, message: Optional[str]) -> None:
+    """A destination given on the command line is returned as written, or refused as a usage error naming the option."""
+    from cmdkit.cli import ArgumentError
+    if message is None:
+        assert output_io.option_destination(value) == value
+    else:
+        with pytest.raises(ArgumentError, match=message):
+            output_io.option_destination(value)
 
 
 @mark.unit

@@ -30,6 +30,7 @@ from queue import Queue, Empty as QueueEmpty
 
 # External libs
 from cmdkit.config import Configuration, ConfigurationError
+from cmdkit.cli import ArgumentError
 
 # Internal libs
 from hypershell.core.platform import default_path
@@ -39,8 +40,8 @@ from hypershell.core.logging import Logger
 
 # Public interface
 __all__ = ['Destination', 'UnknownScheme', 'register', 'scheme_of', 'backend_for', 'schemes',
-           'put', 'open', 'exists', 'delete', 'check_template', 'configured_destination',
-           'shard', 'spool_root', 'spool_path', 'prepare_spool', 'open_spool', 'SHARD_WIDTH',
+           'put', 'open', 'exists', 'delete', 'check_template', 'configured_destination', 'option_destination',
+           'shard', 'spool_root', 'spool_path', 'flat_path', 'open_spool', 'SHARD_WIDTH',
            'SpoolKeeper', 'configured_spool_keep']
 
 # Initialize logger
@@ -183,14 +184,32 @@ def configured_destination(base: Optional[Configuration] = None) -> Optional[str
         raise ConfigurationError(f'Bad task.output destination{origin}: {error}') from error
 
 
+def option_destination(value: Optional[str], option: str = '-o/--output') -> str:
+    """
+    The destination template given on the command line by `option`, checked.
+
+    A value given with ``--capture`` names the destination in place of `task.output`, which is then
+    not read. An empty value, or one no backend can use, raises `ArgumentError` naming the option, so
+    the command stops before it starts. A backend's own RuntimeError (a missing optional dependency)
+    is raised as it is.
+    """
+    if not value or not value.strip():
+        raise ArgumentError(f'Expected a destination for {option} with --capture (given an empty value)')
+    try:
+        return check_template(value)
+    except (ValueError, UnknownScheme) as error:
+        raise ArgumentError(f'Bad {option} destination: {error}') from error
+
+
 def _task_setting(base: Configuration, name: str) -> Tuple[Any, Optional[str]]:
     """
     The value of `task.<name>` in `base` and the form that gives it (`name`, `name_env` or `name_eval`).
 
     The key is read by attribute, so its `_env` and `_eval` forms resolve as for any setting. Neither
     form given is (None, None). A variable that is not set, or a command that fails, raises
-    `ConfigurationError` naming the key and where it came from (only the error's type is named, as
-    its text can carry a command's output).
+    `ConfigurationError` naming the key and where it came from. Only the error's type is named, as
+    its text can carry a command's output; more than one form given in one place is named as
+    `cmdkit` names it, since that text carries none.
     """
     table = base.get('task', None)
     if not isinstance(table, dict):
@@ -200,6 +219,9 @@ def _task_setting(base: Configuration, name: str) -> Tuple[Any, Optional[str]]:
         return None, None
     try:
         value = getattr(table, name)
+    except AttributeError as error:
+        raise ConfigurationError(f'task.{name} could not be resolved: {error} '
+                                 f'({blame(base, "task", form)})') from None
     except Exception as error:
         raise ConfigurationError(f'task.{name} could not be resolved: {type(error).__name__} '
                                  f'({blame(base, "task", form)})') from None
@@ -229,21 +251,9 @@ def spool_path(task_id: str, ext: str, root: Optional[str] = None) -> str:
     return os.path.join(root or spool_root(), *shard(task_id), f'{task_id}.{ext}')
 
 
-def prepare_spool(task_id: str, root: Optional[str] = None) -> str:
-    """
-    Make the shard directory that holds `task_id`'s spool files (under `root`, default: the spool root).
-
-    A task is told its spool paths whether or not the client captures, and may write them itself,
-    so the directory exists before the task starts. A directory that cannot be made is left to the
-    task (and to :func:`open_spool` when capturing), as an unwritable spool root always was.
-    Returns the directory.
-    """
-    path = os.path.dirname(spool_path(task_id, 'out', root=root))
-    try:
-        os.makedirs(path, exist_ok=True)
-    except OSError as error:
-        log.debug(f'Spool directory not made: {path} ({error.__class__.__name__}: {error})')
-    return path
+def flat_path(task_id: str, ext: str, root: Optional[str] = None) -> str:
+    """The unsharded file for `task_id` with extension `ext` directly under `root` (default: the spool root), as before 2.10."""
+    return os.path.join(root or spool_root(), f'{task_id}.{ext}')
 
 
 def open_spool(path: str, mode: str = 'w') -> IO:

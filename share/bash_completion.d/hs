@@ -618,10 +618,10 @@ function _hs_relay() {
 	local current="${COMP_WORDS[COMP_CWORD]}"
 	local previous="${COMP_WORDS[COMP_CWORD - 1]}"
 	local all_opts="-h --help -H --upstream-host -p --upstream-port --no-tls --zone -N --size
-	--launcher --launcher-args --remote-exe --bind --advertise --port --database"
+	--launcher --launcher-args --remote-exe --bind --advertise --port --database --capture -o --output"
 
 	case "${previous}" in
-		--database) COMPREPLY=($(compgen -f -- "${current}")); return ;;
+		--database | -o | --output) COMPREPLY=($(compgen -f -- "${current}")); return ;;
 		--remote-exe) COMPREPLY=($(compgen -f -- "${current}")); return ;;
 		--launcher) COMPREPLY=($(compgen -c -- "${current}")); return ;;
 		--zone | -N | --size | --launcher-args) return ;;

@@ -199,8 +199,8 @@ class RemoteCluster(Thread):
             Track CPU cores and memory usage of each task (default: False).
 
         output (str, optional):
-            Output destination template (`task.output`) handed to the launched clients by
-            environment when they capture (default: none, the clients' own configuration).
+            Output destination template handed to the launched clients as ``--capture -o``
+            when they capture (default: none, the clients' own configuration).
 
         client_timeout (int, optional):
             Timeout in seconds before disconnecting from server.
@@ -326,7 +326,7 @@ class RemoteCluster(Thread):
                                     client_cores=client_cores, client_memory=client_memory,
                                     client_timeout=client_timeout, task_timeout=task_timeout,
                                     ratelimit=ratelimit, tls_enabled=tls is not None, zone=zone,
-                                    output=output if (capture or monitor) else None)
+                                    output=output if capture else None)
         super().__init__(name='hypershell-cluster')
 
     @property
@@ -870,8 +870,8 @@ class AutoScalingCluster(Thread):
             Track CPU cores and memory usage of each task (default: False).
 
         output (str, optional):
-            Output destination template (`task.output`) handed to the launched clients by
-            environment when they capture (default: none, the clients' own configuration).
+            Output destination template handed to the launched clients as ``--capture -o``
+            when they capture (default: none, the clients' own configuration).
 
         client_timeout (int, optional):
             Timeout in seconds before disconnecting from server.
@@ -1044,7 +1044,7 @@ class AutoScalingCluster(Thread):
                         client_cores=client_cores, client_memory=client_memory,
                         client_timeout=client_timeout, task_timeout=task_timeout,
                         ratelimit=ratelimit, tls_enabled=tls is not None,
-                        output=output if (capture or monitor) else None)
+                        output=output if capture else None)
         own = ZoneRef.from_name(zone)
         # The own zone keeps the cluster's --zone as given (none for the default zone); any other is named.
         launch_for = None if not discover_zones else (

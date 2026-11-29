@@ -3,7 +3,7 @@ slug: task-output-storage
 title: 'Captured output for millions of tasks: one I/O layer, destinations by URL'
 kind: feature
 appetite: big
-status: blocked
+status: in_review
 branch: feature/task-output-storage
 base: develop
 current_phase: done
@@ -100,8 +100,7 @@ phases:
 review:
   last_reviewed_commit: c14a8e08dcf4dbb79770510722a4e9bfd361cdd4
   verdict: changes-requested
-  blocked_reason: 'review cycle 2: N1 _env/_eval variant inherited by launched clients
-    (exit 3), N2 shard dirs without capture (client.py, human gate)'
+  blocked_reason: ''
   cycle: 2
 ---
 # TECH.md — Captured output for millions of tasks: one I/O layer, destinations by URL
@@ -212,6 +211,16 @@ spool is the output (PLAN D5).
       are expected).
 - *As built (review cycle 1):* the maintainer signed off on 2026-11-29 on remediating F2 in
   `client.py` (the human gate REVIEW.md raised for high-blast-radius core).
+- [x] **Review cycle 2 · N2 — without capture, every task made a shard directory.** Per the
+      maintainer's ruling (GOAL Clarifications, 2026-11-29), `task_env(task, slot, slot_count,
+      capture=False, monitor=False)` names the sharded spool path only for a file the client writes
+      (`TASK_OUTPATH`/`TASK_ERRPATH` under `capture`, `TASK_CSVPATH` under `monitor`) and otherwise
+      the flat pre-2.10 path `<lib>/task/<id>.<ext>` (`core.io.flat_path`). The per-task
+      `prepare_spool` call and the function itself are gone: a file the client writes is opened
+      through `open_spool`, which makes its directories, and `<lib>/task/` exists already
+      (`platform.py`). `test_no_capture_records_no_paths` again asserts nothing at all under
+      `lib/task`; the F2 regression test now finds the file at the flat path and no shard directory;
+      `test_task_paths_follow_what_is_captured` pins the per-file rule (`--monitor` alone).
 - **Verify:** `uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_client.py tests/test_task_wire.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh" file`.
 - **Touches:** `src/hypershell/core/io/`, `src/hypershell/core/remote.py`, `src/hypershell/client.py`,
   `src/hypershell/task.py`, `tests/`, `docs/`.
@@ -267,6 +276,46 @@ at start, and launched clients receive the destination by environment (PLAN D1, 
       `test_configured_destination_variants`, `test_output_by_variable_or_command` (both forms, end
       to end through `hs cluster --capture`), `test_configured_spool_keep_variants`,
       `test_relay_output_by_variable_reaches_site_clients`.
+- [x] **Review cycle 2 · the 2026-11-29 direction: `--capture -o DEST`, handover by options.** The
+      CLI ruling (`AGENTS.md`, `invariants.md` §10/§11) retired the option floor, and the
+      maintainer amended R2/R7 and approved the CLI changes in the GOAL Clarifications:
+      - `hs client` and `hs cluster`: `-o/--output` given with `--capture` names the destination
+        (`core.io.option_destination`: an empty value or one no backend can use is an
+        `ArgumentError` naming `-o/--output`, exit 2; a backend's RuntimeError passes as it is).
+        The option wins and `task.output` is then not read at all. Without `--capture`, `-o` is
+        still the merged stream (`hs cluster`: local mode only); `-e` with `--capture` is still
+        refused. With `--capture`, `-o` is allowed in every `hs cluster` mode, and the app's own
+        `output_stream` stays <stdout>. `ClientThread`, `run_client` and `LocalCluster` take
+        `output=` (used in place of `task.output`, checked with `check_template`).
+      - Second maintainer decision (2026-11-29, coordinator): **a destination set by
+        `task.output` turns capture on** for `hs client`, `hs cluster` and `hs relay` alike. An
+        explicit `-o`/`-e` without `--capture` (the merged streams) wins and leaves capture off
+        without error; `--capture -o DEST` wins over the key; unset changes nothing. So a bad
+        `task.output` now exits 3 on these commands whenever it applies, not only when capturing.
+        With the merged streams and `--monitor`, the key is still read for the metrics file alone.
+      - `client_launch()` emits `--capture -o <destination>` when capturing with a destination and
+        `--capture` alone without one; `-o` never without `--capture`. The `HYPERSHELL_TASK_OUTPUT`
+        handover is gone: no `OUTPUT_ENV`, no launch-env entry, no Open MPI forward entry (back to
+        the key alone, `ompi_env_list()`), no `--ssh` export word. The launching clusters pass
+        `output` only with `capture`; since a configured destination turns capture on, a launch
+        with `--monitor` and a destination is capturing too, and `-o` is never handed without
+        `--capture` (where it would mean the merged stream). This removes
+        N1's cause: a launched or site client given `-o` never reads `task.output`, so an inherited
+        `HYPERSHELL_TASK_OUTPUT_ENV` beside a handed-over variable can no longer make two forms.
+      - `core.io._task_setting` keeps cmdkit's own text for the "more than one variant"
+        `AttributeError` (it carries no command output) and still names only the type for an
+        `_eval` failure.
+      - The option floor is retired in the tests: `CONTRACT_TAG`/`CONTRACT_CLIENT_OPTIONS` and the
+        tagged-client parse test are replaced by `test_launch_contract_accepted_by_this_client`
+        (every emitted option, in every mode, is an exact option string of this release's
+        `hs client` parser, and `ClientApp.from_cmdline` + `check_args` read every value back, a
+        fractional `-R` and `--capture -o` included). The old-peer refusal test keeps its tag as
+        `OLD_PEER_TAG` (a pre-2.9.0a10 framing peer, not a floor). `plain_rate`/`plain_seconds`
+        keep their formatting; only the earlier-release wording went.
+      - N1 end to end: `HYPERSHELL_TASK_OUTPUT_ENV=CAMPAIGN_OUTPUT`, `CAMPAIGN_OUTPUT=file://…/out/`,
+        `hs cluster tasks.in --capture --launcher env -N1 -H 127.0.0.1` → exit 0, every file under
+        `out/` (`test_launched_clients_take_the_destination`, also implied and `-o` forms); a relay's
+        site clients likewise (`test_relay_output_by_variable_end_to_end`).
 - **Verify:** `uv run pytest -v tests/test_io.py tests/test_capture.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_table.py tests/test_env_config.py && .agents/factory/bin/temp_site.sh sh "$PWD/spec/task-output-storage/drive/capture_drive.sh" destination`.
 - **Touches:** `src/hypershell/core/{config,config_schema}.py`, `src/hypershell/core/io/`,
   `src/hypershell/client.py`, `src/hypershell/cluster/{__init__,launch,local,remote,ssh}.py`,
@@ -367,6 +416,17 @@ destination by configuration, so an upstream `hs info` reads output that ran at 
   processes (the `test_relay_workload` harness) with a moto server; it also pins that a relay with no
   destination records no output paths. `docs/cli/relay.rst` gains a "Captured output at a site"
   section and the stranded-output bullet is replaced (`versionadded`/`versionchanged:: 2.10.0`).
+- [x] **Review cycle 2 · relay options (2026-11-29 direction).** `hs relay` gains `--capture` and
+      `-o/--output`: `RelayApp.output` is `option_destination(-o)` with `--capture`, else
+      `configured_destination()` (D8 kept: `task.output` alone turns the site clients' capture on);
+      `-o` without `--capture` is refused (a relay has no merged stream), exit 2. `RelayApp.run`
+      passes `capture=self.capture or self.output is not None`. Site clients get the destination as
+      `--capture -o` through `zone_launch` → `client_launch`, never by environment. Tests:
+      `test_relay_output_option`, `test_relay_refuses_a_bad_output_option` (unit/CLI), and
+      `test_relay_output_by_variable_end_to_end`, `test_relay_output_option_wins`,
+      `test_relay_capture_without_destination` (upstream server + relay processes). The relay's
+      fence test keeps pinning that `[task]` and its variables cross to the site (site clients still
+      read `task.spool_keep` there).
 - **Verify:** `uv run pytest -v tests/test_relay_output.py tests/test_relay_launch.py tests/test_relay_fsm.py tests/test_cluster_launch.py`.
 - **Touches:** `src/hypershell/relay/{__init__,site}.py`, `tests/`, `docs/cli/relay.rst`.
 
@@ -398,6 +458,16 @@ as one story, marked for 2.10.0, and the build passes with `-W`.
       (clients need `s3:PutObject` and `s3:GetObject`; `HeadObject` needs `s3:GetObject`, and with
       write access alone the keeper keeps every file and warns), and the retention paragraph of
       `config.rst` says so where it recommends `spool_keep = 0` under `s3://`.
+- [x] **Review cycle 2 · docs for the 2026-11-29 direction.** Usage and help snippets for
+      `hs client`, `hs cluster` and `hs relay` (`[--capture [-o DEST] | [-o PATH] [-e PATH]]`,
+      `--capture`'s default "when task.output is set"), the bash and zsh completions (relay gains
+      `--capture`, `-o`), `docs/cli/{client,cluster,relay}.rst` (`versionchanged`/`versionadded::
+      2.10.0`), `docs/config.rst` Captured Output (implied capture, `--capture -o`, launch hands
+      options; the `HYPERSHELL_TASK_OUTPUT` handover text and the S3 example's export are gone),
+      `docs/cli/relay.rst` (configuration stays the recommended way; the options for one-off runs),
+      `docs/security.rst` (the destination shows in a launched client's argv; it is a location,
+      not a credential), `config_param_ref.rst` `.output`, `config_task_env.rst` (flat paths when not
+      captured), `getting_started.rst`. Man pages are regenerated at release.
 - *As built (review cycle 1):* F5 ruled by the maintainer on 2026-11-29: the keeper keeps its
   existence check before deleting (it fails safe), and the finding is resolved in the docs.
 - **Verify:** `uv run --python 3.12 --group docs sphinx-build -W --keep-going -q -E -b html docs docs/_build/html && uv run pytest -v tests/test_io.py tests/test_io_s3.py tests/test_capture.py tests/test_spool_keep.py tests/test_relay_output.py tests/test_cluster_launch.py tests/test_config_schema.py tests/test_bounded_docs.py tests/test_completions.py`.

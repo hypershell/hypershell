@@ -588,6 +588,12 @@ Two *HyperShell* features rely on SSH:
    that S3 allows only with ``s3:GetObject``. A client with write access alone keeps every spool
    file and logs a warning for each.
 
+   A launched *client* (``hs cluster`` in every launch mode, and a relay's site *clients*) is
+   given its output destination on its command line, as ``--capture -o DEST``, so a process
+   listing on its host shows it. A destination is a location (a directory or an ``s3://``
+   prefix), not a credential: never put a key or secret in it. The store's credentials stay in
+   the AWS configuration, as above.
+
 Security for these paths is provided entirely by SSH itself — host key verification, key
 rotation, ``authorized_keys`` policy, ``StrictHostKeyChecking``, and so on. *HyperShell*
 does not bypass or weaken any of these controls. Treat the SSH configuration that

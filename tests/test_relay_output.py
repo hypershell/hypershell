@@ -31,7 +31,7 @@ from tests import create_taskfile
 from tests.test_dispatch_workload import Group, group, wait_listening  # noqa: fixture
 from tests.test_relay_workload import start_relay
 from tests.test_io_s3 import aws_env, moto_server, BUCKET  # noqa: fixtures
-from hypershell.core.io import s3
+from hypershell.core.io import s3, shard
 
 
 DEADLINE = 180
@@ -54,8 +54,9 @@ def raw(argv: List[str]) -> tuple:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def run_through_relay(group: Group, **relay_env: str) -> List[Dict[str, Any]]:
-    """Submit `TASKS`, serve them upstream, run them through one relay with `relay_env`; the upstream rows."""
+def run_through_relay(group: Group, *relay_args: str, **relay_env: str) -> List[Dict[str, Any]]:
+    """Submit `TASKS`, serve them upstream, run them through one relay with `relay_args` and `relay_env`; the
+    upstream rows."""
     port, key = int(os.environ['HYPERSHELL_SERVER_PORT']), secrets.token_hex(16)
     deadline = time.monotonic() + DEADLINE
     taskfile = create_taskfile(group.site, list(TASKS))
@@ -64,7 +65,7 @@ def run_through_relay(group: Group, **relay_env: str) -> List[Dict[str, Any]]:
     server = group.start('server', 'server', '--restart', '-b', '4', '-H', 'localhost', '-p', str(port),
                          env={'HYPERSHELL_SERVER_AUTH': key})
     wait_listening(server, port, group, 'server')
-    relay = start_relay(group, 'relay', port, key, 2, **relay_env)
+    relay = start_relay(group, 'relay', port, key, 2, *relay_args, **relay_env)
     assert group.wait(server, deadline) == 0, group.text('server')
     assert group.wait(relay, deadline) == 0, group.text('relay')
     rows = upstream_rows()
@@ -98,3 +99,38 @@ def test_relay_without_destination_captures_nothing(group: Group) -> None:
     """Without `task.output` a relay's site clients do not capture: the upstream rows hold no output paths."""
     rows = run_through_relay(group)
     assert all(row['outpath'] is None and row['errpath'] is None for row in rows)
+
+
+def stored_under(rows: List[Dict[str, Any]], base: Path) -> None:
+    """Each row records its files sharded under `base`, holding the task's bytes."""
+    for row in rows:
+        n = TASKS[row['args']]
+        for column, ext in (('outpath', 'out'), ('errpath', 'err')):
+            assert row[column] == str(base.joinpath(*shard(row['id']), f'{row["id"]}.{ext}'))
+        assert Path(row['outpath']).read_bytes() == b'\xff\x00out-%d\n' % n
+
+
+@mark.integration
+def test_relay_output_by_variable_end_to_end(group: Group) -> None:
+    """A relay given `task.output_env` resolves it and hands its site clients the destination as options; the
+    clients still inherit the variable form, and run every task (none exits on two forms at once)."""
+    out = group.site / 'out'
+    rows = run_through_relay(group, HYPERSHELL_TASK_OUTPUT_ENV='CAMPAIGN_OUTPUT', CAMPAIGN_OUTPUT=f'file://{out}/')
+    stored_under(rows, out)
+
+
+@mark.integration
+def test_relay_output_option_wins(group: Group) -> None:
+    """`hs relay --capture -o DEST` stores at DEST, and `task.output` is not read (here a variable that is not set)."""
+    out = group.site / 'opt'
+    rows = run_through_relay(group, '--capture', '-o', f'file://{out}/', HYPERSHELL_TASK_OUTPUT_ENV='UNSET_OUTPUT')
+    stored_under(rows, out)
+
+
+@mark.integration
+def test_relay_capture_without_destination(group: Group) -> None:
+    """`hs relay --capture` with no destination: site clients capture to their own spool, and the rows say so."""
+    rows = run_through_relay(group, '--capture')
+    for row in rows:
+        assert row['outpath'].endswith(f'/{"/".join(shard(row["id"]))}/{row["id"]}.out')
+        assert Path(row['outpath']).read_bytes() == b'\xff\x00out-%d\n' % TASKS[row['args']]
