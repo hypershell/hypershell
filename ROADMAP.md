@@ -25,6 +25,19 @@ See the deferral table in [`AGENTS.md`](AGENTS.md) for which lane a deferral bel
 prerequisites the feature cycles depend on rather than merely being urgent — those dependencies are
 named in each entry. Horizons are indicative; the stated dependencies are the hard constraints.
 
+**Downstream: what `hypershell/hypershell-nextflow` waits on** (its board message of 2026-11-29).
+The plugin follows published releases, so each line below is a milestone to announce on the board
+(a `status`) when a release carrying it reaches PyPI. Entries that matter to it say so in their Refs.
+
+| Plugin work | Waits on | Planned |
+|---|---|---|
+| Part II: `drain-on-sigusr1`, `upstream-conditional-cancel` | `autoscaling-cluster-ignores-usr1`, `cancel-all-conditional` | 2.9.1, right after 2.10.0a1 (maintainer, 2026-11-29) |
+| Its 2.10 cycle (same minor on client and server) | `client-server-version-alignment` | 2.10.0, after 2.9.1 |
+| Part III | `evicted-client-fencing-and-cancel-reach`, `process-group-signal-teardown`, `submitter-lease`, `per-task-retry-opt-out`, `client-takes-unstartable-work` | 2.10.0 alphas |
+| Per-zone launch failures (DESIGN item 8) | `zone-failed-launches` | 2.10.0 |
+| Part IV: `exact-start-times`, `attached-pickup-latency`, `bridge-over-public-api`, `gpu-binding` | `event-system`, `programmatic-interface`, `accelerator-resources` | unscheduled |
+| A bench rerun | `server-per-task-statement-overhead` | 2.9.x |
+
 **Target** names the release an entry is planned for (the maintainer's ruling, 2026-11-21), and its
 seed carries the same value as `target:` in its frontmatter. `2.9.0` is work to land before the
 2.9.0 release; `2.9.x` a 2.9 patch release; `2.10.0` the next minor, developed as `2.10.0aN` alphas;
@@ -66,7 +79,7 @@ actually bound node usage for any task that is a pipeline or backgrounds childre
 on every node plus guaranteed duplicate re-execution on restart. The two must be fixed together:
 Ctrl-C currently kills tasks only *because* they share the client's process group.
 
-*Target: 2.10.0 · Horizon: near-term · Depends on: — · Refs: —*
+*Target: 2.10.0 · Horizon: near-term · Depends on: — · Refs: `hypershell/hypershell-nextflow` Part III*
 **Seed:** [`issues/process-group-signal-teardown.md`](issues/process-group-signal-teardown.md)
 
 ## Transient coordinator failures should degrade to retry, not process death
@@ -207,8 +220,9 @@ program that owns such a cluster cannot ask it to drain, so it terminates it, ki
 still connected (the client's Slurm job ends `FAILED`). `hs server --autoscaling` with relay sites
 has the same shape: it waits on its topology publisher, which never looks at the signal either.
 
-*Target: 2.9.x · Horizon: near-term, small · Depends on: — · Refs: `hypershell/hypershell-nextflow`
-(`DESIGN.md` item 6)*
+*Target: 2.9.x · Horizon: right after 2.10.0a1, released as 2.9.1 (maintainer, 2026-11-29) ·
+Depends on: — · Refs: `hypershell/hypershell-nextflow` (`DESIGN.md` item 6; its Part II waits on a
+release carrying this)*
 **Seed:** [`issues/autoscaling-cluster-ignores-usr1.md`](issues/autoscaling-cluster-ignores-usr1.md) · *status: unshaped*
 
 ## A relay with no launcher exits when its client program is missing
@@ -377,7 +391,8 @@ a server→client control path — and `zone-dispatch`'s request-return surface 
 that seam, so this waited rather than building one twice.
 
 *Target: 2.10.0 · Horizon: mid-term · Depends on: `zone-dispatch`'s request path (landed, #78) ·
-Refs: the corruption half was closed separately by `writeback-scoped-conditional` (#70)*
+Refs: the corruption half was closed separately by `writeback-scoped-conditional` (#70);
+`hypershell/hypershell-nextflow` Part III*
 **Seed:** [`issues/evicted-client-fencing-and-cancel-reach.md`](issues/evicted-client-fencing-and-cancel-reach.md)
 
 ## `Task.cancel_all` overwrites a result that lands before it
@@ -387,8 +402,9 @@ tasks and then cancels them overwrites any result that lands in between with `-1
 does exactly that; `nf-hypershell` keeps its own conditional copy. `hs update --cancel` is not
 affected: its filter is part of the UPDATE.
 
-*Target: 2.9.x · Horizon: near-term, small · Depends on: — · Refs: prerequisite for the submitter
-lease (Part V); `hypershell/hypershell-nextflow` (`DESIGN.md` item 7)*
+*Target: 2.9.x · Horizon: right after 2.10.0a1, released as 2.9.1 (maintainer, 2026-11-29) ·
+Depends on: — · Refs: prerequisite for the submitter lease (Part V); `hypershell/hypershell-nextflow`
+(`DESIGN.md` item 7; its Part II waits on a release carrying this)*
 **Seed:** [`issues/cancel-all-conditional.md`](issues/cancel-all-conditional.md) · *status: unshaped*
 
 ## A task whose confirmation has not landed is invisible to orphan recovery
@@ -539,7 +555,7 @@ can attach only to a site run with `--max-retries 0`, which takes retries away f
 there. A per-task mark (a column or a reserved tag) would let it opt out alone.
 
 *Target: 2.10.0 · Horizon: mid-term, small · Depends on: — · Refs: `hypershell/hypershell-nextflow`
-(`DESIGN.md` item 9)*
+(`DESIGN.md` item 9; its Part III)*
 **Seed:** [`issues/per-task-retry-opt-out.md`](issues/per-task-retry-opt-out.md) · *status: unshaped*
 
 ## Live progress and ETA
@@ -569,7 +585,7 @@ other nodes had cores free. The wait inside one client is the head-of-line entry
 between clients needs capacity in the request, or a hand-back.
 
 *Target: 2.10.0 · Horizon: mid-term · Depends on: — · Refs: `issues/head-of-line-blocking.md`;
-`hypershell/hypershell-nextflow` (`DESIGN.md` item 10)*
+`hypershell/hypershell-nextflow` (`DESIGN.md` item 10; its Part III)*
 **Seed:** [`issues/client-takes-unstartable-work.md`](issues/client-takes-unstartable-work.md) · *status: unshaped*
 
 ## Server CPU per task bounds throughput at small bundle sizes
@@ -582,7 +598,7 @@ is a further option. Where a commit is slow (SQLite on Lustre), the commits set 
 `nf-hypershell` measured 38 tasks/s there against 77/s with the database on home.
 
 *Target: 2.9.x · Horizon: mid-term · Depends on: `writeback-prebuilt-update` (landed, #73; the
-measurement method) · Refs: —*
+measurement method) · Refs: `hypershell/hypershell-nextflow` reruns its bench when this ships*
 **Seed:** [`issues/server-per-task-statement-overhead.md`](issues/server-per-task-statement-overhead.md) · *status: unshaped*
 
 ## On PostgreSQL, the reached-group read walks a whole index once every task has finished
@@ -808,7 +824,7 @@ stores naive local times), who sweeps, and reaching tasks already running or hel
 open whether a lease's owner is the submitter's signing identity · Depends on: a conditional
 `Task.cancel_all` (`issues/cancel-all-conditional.md`); cancel reach for running tasks
 (`issues/evicted-client-fencing-and-cancel-reach.md`) · Refs: `hypershell/hypershell-nextflow`
-attached mode; `issues/untrusted-server-task-signing.md`*
+attached mode and its Part III; `issues/untrusted-server-task-signing.md`*
 **Seed:** [`issues/submitter-lease.md`](issues/submitter-lease.md) · *status: unshaped*
 
 ## Captured output has no design for millions of tasks
@@ -870,9 +886,10 @@ among them) and nothing says so. The client should state its release at connect:
 minor release is refused with an error naming both, and another patch release connects with a
 warning. A relay applies the rule on both sides.
 
-*Target: 2.10.0 · Horizon: the next cycle after `task-output-storage` (maintainer, 2026-11-29) ·
+*Target: 2.10.0 · Horizon: after `task-output-storage` and the 2.9.1 fixes (maintainer, 2026-11-29) ·
 Depends on: — · Refs: `PROTOCOL` and `ClientTooOld` in `core/queue.py`; the CLI ruling of
-2026-11-29 in `AGENTS.md`; `cluster-launch-failures`*
+2026-11-29 in `AGENTS.md`; `cluster-launch-failures`; `hypershell/hypershell-nextflow` (a refusal
+must read as a failed launch with a reason)*
 **Seed:** [`issues/client-server-version-alignment.md`](issues/client-server-version-alignment.md) · *status: unshaped*
 
 ## `hs relay` withholds options its roles share
@@ -885,6 +902,49 @@ the other role. Configuration stays the recommended way to describe a deployment
 *Target: 2.10.0 · Horizon: 2.10.0 alphas · Depends on: — · Refs: `task-output-storage` (`--capture`,
 `-o` on `hs relay`); the CLI ruling of 2026-11-29 in `AGENTS.md`*
 **Seed:** [`issues/relay-cli-parity.md`](issues/relay-cli-parity.md) · *status: unshaped*
+
+## A zone whose launcher always fails goes unnoticed while another zone has clients
+
+`autoscale.failed_launches` counts one run of failures across the whole cluster, and only while no
+client is registered anywhere, so a zone whose launcher always fails keeps being launched into while
+another zone works. Failures should be counted per zone, a failing zone stopped on its own, and the
+launcher's reason (exit status, last stderr line) recorded where a caller can read it.
+
+*Target: 2.10.0 (maintainer, 2026-11-29) · Horizon: 2.10.0 alphas, small · Depends on: — · Refs:
+`hypershell/hypershell-nextflow` (`DESIGN.md` item 8); `cluster-launch-failures`*
+**Seed:** [`issues/zone-failed-launches.md`](issues/zone-failed-launches.md) · *status: unshaped*
+
+## Nothing can react to what happens in a run except by polling
+
+A task's start reaches the database only with its result, an inserted task waits for `server.poll`,
+and there is no supported place to attach behaviour. Rather than a bespoke path for each, one event
+system: named events for tasks, clients, zones and relays, with plugins as named packages under a
+namespace-only `hypershell.plugin` that subscribe to them. Needs a design conversation with the
+maintainer before shaping.
+
+*Target: unscheduled · Horizon: design first (maintainer, 2026-11-29) · Depends on: — · Refs:
+`hypershell/hypershell-nextflow` (`DESIGN.md` items 2 and 3: a start event, wake on submit)*
+**Seed:** [`issues/event-system.md`](issues/event-system.md) · *status: unshaped*
+
+## GPUs and other accelerators are not resources
+
+Cores and memory are declared per task and admitted per client; accelerators are not, so a task
+infers its device from its executor slot. GPUs, XPUs and TPUs should be counted, in fractional slots,
+admitted and bound per task the way cores and memory are.
+
+*Target: unscheduled · Horizon: — · Depends on: — · Refs: `hypershell/hypershell-nextflow`
+(`DESIGN.md` item 5); `stance-declared-resource-accounting`*
+**Seed:** [`issues/accelerator-resources.md`](issues/accelerator-resources.md) · *status: unshaped*
+
+## Programs that drive HyperShell reach into its internals
+
+The plugin's bridge and `hypershell-mcp` each submit, read status and cancel through
+`hypershell.data` directly, with no compatibility promise. A documented, versioned interface for
+those three operations (a Python API, a JSON-lines command, or both) would give them one.
+
+*Target: unscheduled · Horizon: — · Depends on: `cancel-all-conditional` · Refs:
+`hypershell/hypershell-nextflow` (`DESIGN.md` item 4); `hypershell-mcp`; `event-system`*
+**Seed:** [`issues/programmatic-interface.md`](issues/programmatic-interface.md) · *status: unshaped*
 
 ## Retire the forked queue manager
 

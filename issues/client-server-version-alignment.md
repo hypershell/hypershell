@@ -59,6 +59,11 @@ patch release connects with one WARNING on each side naming both releases.
 
 ## Notes
 
+- `hypershell/hypershell-nextflow` (board, 2026-11-29): its managed mode launches `hs client`
+  through the user's launcher with whatever HyperShell the node has, so a refused client must look
+  like a failed launch with a readable reason: a non-zero exit and one stderr line naming both
+  releases. A patch-level mismatch still connects.
+
 - Related: `cluster-launch-failures` (exit 5), `relay-cli-parity`, `task-output-storage` (the CLI
   ruling of 2026-11-29 in `AGENTS.md`).
 - An interface change, so it goes to a minor release (ROADMAP, Target).
