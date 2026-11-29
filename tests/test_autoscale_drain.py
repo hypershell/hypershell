@@ -1,0 +1,289 @@
+# SPDX-FileCopyrightText: 2026 Geoffrey Lentner
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+SIGUSR1 or SIGUSR2 drains an autoscaling cluster and ends the process with exit 0.
+
+The autoscaler reads the signal in every state that can lead to a launch and ends there, so nothing
+is launched after it. The cluster joins its autoscaler and its server together, so the server's
+own drain (scheduling ends, connected clients finish what they hold and are told to shut down) is
+what ends the process, and once it has ended the clients the cluster launched are waited on for a
+bounded time, never terminated.
+"""
+
+
+# Type annotations
+from __future__ import annotations
+from typing import Any, Dict, List, Optional, Tuple, Final
+
+# Standard libs
+import os
+import re
+import sys
+import time
+import signal
+import sqlite3
+import subprocess
+from pathlib import Path
+
+# External libs
+import pytest
+from pytest import mark, MonkeyPatch
+from cmdkit.app import exit_status
+
+# Internal libs
+import hypershell.core.signal
+from tests.conftest import free_port
+from tests.test_zone_autoscale import FakeProc, FakeLaunch
+from hypershell.cluster import remote, watch
+from hypershell.cluster.remote import AutoScaler, AutoScalerPhase, AutoScalerState, AutoScalingCluster
+from hypershell.cluster.demand import ZoneRef
+
+
+ADDRESS: Final[str] = '127.0.0.1'
+"""Bind address of every cluster here, so nothing depends on resolving this host's name."""
+
+HS: Final[str] = os.path.join(os.path.dirname(sys.executable), 'hs')
+"""This tree's `hs`."""
+
+DRAIN_ALLOWANCE: Final[float] = 10
+"""Seconds within which a signalled process must exit once nothing it waits on is still running."""
+
+START_TIMEOUT: Final[float] = 60
+"""Seconds a child is given to reach the point where the test signals it."""
+
+EXIT_TIMEOUT: Final[float] = 60
+"""Seconds a signalled child is given to exit before the test fails (far beyond every bound asserted)."""
+
+DRAIN_SIGNALS: Final[List[Any]] = [pytest.param(signal.SIGUSR1, id='SIGUSR1'),
+                                   pytest.param(signal.SIGUSR2, id='SIGUSR2')]
+
+
+@pytest.fixture
+def no_signal(monkeypatch: MonkeyPatch) -> None:
+    """No signal received, whatever an earlier test left."""
+    monkeypatch.setattr(hypershell.core.signal, 'RECEIVED', None)
+
+
+def received(monkeypatch: MonkeyPatch, signum: int) -> None:
+    """The process has received `signum` (restored after the test)."""
+    monkeypatch.setattr(hypershell.core.signal, 'RECEIVED', signum)
+
+
+# --- The autoscaler stops on the signal ----------------------------------------------------------------
+
+
+def scaler(started: List[FakeProc], init_size: int = 1) -> AutoScaler:
+    """A fixed fleet of up to two in the default zone, launching fake clients into `started`."""
+    return AutoScaler(FakeLaunch('default', started), policy='fixed', period=3600,
+                      init_size=init_size, min_size=0, max_size=2)
+
+
+@mark.unit
+class TestAutoScalerSignal:
+    """Each state that can lead to a launch reads the signal first, and ends the machine on it."""
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_init_launches_nothing(self, monkeypatch: MonkeyPatch, signum: int) -> None:
+        started: List[FakeProc] = []
+        machine = scaler(started)
+        received(monkeypatch, signum)
+        assert machine.init() is AutoScalerState.FINAL
+        assert started == [] and machine.signalled and not machine.exhausted
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_wait_ends(self, monkeypatch: MonkeyPatch, signum: int) -> None:
+        started: List[FakeProc] = []
+        machine = scaler(started, init_size=0)
+        machine.phase = AutoScalerPhase.STEADY
+        received(monkeypatch, signum)
+        assert machine.wait() is AutoScalerState.FINAL
+        assert started == [] and machine.signalled and not machine.exhausted
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_check_ends_before_reading(self, monkeypatch: MonkeyPatch, signum: int) -> None:
+        started: List[FakeProc] = []
+        machine = scaler(started, init_size=0)
+        machine.phase = AutoScalerPhase.STEADY
+        received(monkeypatch, signum)
+        monkeypatch.setattr(machine, 'count_failures', lambda exited: pytest.fail('checked after the signal'))
+        assert machine.check() is AutoScalerState.FINAL
+        assert started == [] and machine.signalled and not machine.exhausted
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_scale_launches_nothing_pending(self, monkeypatch: MonkeyPatch, signum: int) -> None:
+        started: List[FakeProc] = []
+        machine = scaler(started, init_size=0)
+        machine.phase = AutoScalerPhase.STEADY
+        machine.pending = {ZoneRef.from_name(None): 2}
+        received(monkeypatch, signum)
+        assert machine.scale() is AutoScalerState.FINAL
+        assert started == [] and machine.signalled and not machine.exhausted
+
+    def test_without_the_signal_init_launches(self, no_signal) -> None:
+        started: List[FakeProc] = []
+        machine = scaler(started)
+        assert machine.init() is AutoScalerState.SCALE
+        assert machine.scale() is AutoScalerState.INIT
+        assert len(started) == 1 and not machine.signalled
+
+    def test_the_signal_is_logged_once_and_kept(self, monkeypatch: MonkeyPatch, caplog) -> None:
+        machine = scaler([], init_size=0)
+        received(monkeypatch, signal.SIGUSR1)
+        with caplog.at_level('INFO', logger='hypershell.cluster'):
+            for _ in range(3):
+                assert machine.wait() is AutoScalerState.FINAL
+        stops = [r.getMessage() for r in caplog.records if r.getMessage().startswith('Autoscale stop')]
+        assert stops == ['Autoscale stop (SIGUSR1: launching no more clients)']
+        assert hypershell.core.signal.check_signal() == signal.SIGUSR1
+
+    def test_the_machine_ends_at_its_next_state(self, monkeypatch: MonkeyPatch) -> None:
+        """Run from START with the signal already received: the machine halts and launches nothing."""
+        started: List[FakeProc] = []
+        machine = scaler(started)
+        received(monkeypatch, signal.SIGUSR1)
+        machine.run()
+        assert machine.state is AutoScalerState.HALT
+        assert started == [] and machine.signalled
+
+
+# --- Launched clients are waited on, never terminated ------------------------------------------------
+
+
+class Untouchable(FakeProc):
+    """A launched client that may be polled but never signalled; it exits once `exit_at` has passed."""
+
+    def __init__(self, pid: int, exit_at: Optional[float], status: int = 0) -> None:
+        super().__init__('default', pid)
+        self.exit_at, self.exit_status = exit_at, status
+
+    def poll(self) -> Optional[int]:
+        if self.status is None and self.exit_at is not None and time.monotonic() >= self.exit_at:
+            self.status = self.exit_status
+        return self.status
+
+    def terminate(self) -> None:
+        pytest.fail('a launched client was terminated')
+
+    kill = send_signal = terminate
+
+
+@mark.unit
+def test_wait_exits_returns_only_those_still_running() -> None:
+    """Every process is polled until it exits or the wait ends; those still running are returned untouched."""
+    now = time.monotonic()
+    done, late, never = Untouchable(1, now), Untouchable(2, now + 0.3), Untouchable(3, None)
+    started = time.monotonic()
+    assert watch.wait_exits([done, late, never], timeout=1.0, interval=0.05) == [never]
+    assert 0.9 <= time.monotonic() - started < 2
+    assert (done.status, late.status, never.status) == (0, 0, None)
+    started = time.monotonic()
+    assert watch.wait_exits([done, late], timeout=5.0) == []
+    assert time.monotonic() - started < 0.5
+
+
+@mark.unit
+def test_cluster_records_each_exit_and_warns_for_a_client_left_running(monkeypatch: MonkeyPatch, caplog) -> None:
+    """After a drain, each exit is recorded as the autoscaler does, and a client still running is named and left."""
+    cluster = AutoScalingCluster(launcher='false', bind=(ADDRESS, free_port()))
+    actuator = cluster.autoscaler.machine.actuator
+    now = time.monotonic()
+    clean, failed, left = Untouchable(101, now), Untouchable(102, now + 0.1, status=3), Untouchable(103, None)
+    actuator.clients = [clean, failed, left]
+    monkeypatch.setattr(remote, 'LAUNCHED_EXIT_WAIT', 0.5)
+    with caplog.at_level('INFO', logger='hypershell.cluster'):
+        cluster.wait_launched()
+    messages = [r.getMessage() for r in caplog.records]
+    assert 'Autoscale client disconnected (101)' in messages
+    assert 'Autoscale client (102, zone: default) exited with status 3' in messages
+    assert 'Autoscale client (103, zone: default) still running after 0.5 seconds - left running' in messages
+    assert actuator.clients == [left] and left.status is None
+
+
+# --- The process ends ---------------------------------------------------------------------------------
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """Kill every process left in the session `proc` leads, then reap `proc`."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass  # Group already gone
+    proc.wait()
+
+
+def hs_env() -> Dict[str, str]:
+    """The test's environment, with this tree's `hs` first on PATH, so launched clients run it too."""
+    return {**os.environ, 'PATH': os.pathsep.join([os.path.dirname(HS), os.environ.get('PATH', '')])}
+
+
+def hs(site: Path, *args: str) -> str:
+    """Run `hs` with `args` in `site`; return its standard output."""
+    done = subprocess.run([HS, *args], cwd=site, env=hs_env(), capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout
+
+
+def until(predicate, timeout: float = START_TIMEOUT, interval: float = 0.25) -> bool:
+    """Poll `predicate` until it holds or `timeout` expires."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return False
+
+
+def client_rows(site: Path) -> List[Tuple[str, Optional[str], int]]:
+    """Every client row in the site's database: id, `disconnected_at`, `evicted`."""
+    with sqlite3.connect(site / 'local.db') as db:
+        return db.execute('SELECT id, disconnected_at, evicted FROM client').fetchall()
+
+
+def signal_and_wait(proc: subprocess.Popen, signum: int, log_path: Path) -> Tuple[int, float]:
+    """Send `signum` to `proc` and wait for it to exit; return its status and the seconds it took."""
+    sent = time.monotonic()
+    proc.send_signal(signum)
+    try:
+        status = proc.wait(timeout=EXIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f'Process did not exit within {EXIT_TIMEOUT}s of the signal:\n' + log_path.read_text()[-4000:])
+    return status, time.monotonic() - sent
+
+
+def start_cluster(site: Path, *args: str) -> Tuple[subprocess.Popen, Path]:
+    """Start an autoscaling `hs cluster` in `site` on loopback, launching clients with `env`, in its own session."""
+    log_path = site / f'cluster-{time.monotonic_ns()}.log'
+    argv = [HS, 'cluster', '--autoscaling', 'dynamic', '-P', '1', '-X', '0', '-Y', '1', '--launcher', 'env',
+            '--no-tls', '-H', ADDRESS, '-p', str(free_port()), *args]
+    with open(log_path, mode='w') as stream:
+        proc = subprocess.Popen(argv, cwd=site, env=hs_env(), stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                start_new_session=True)
+    return proc, log_path
+
+
+@mark.integration
+@mark.parametrize('signum', DRAIN_SIGNALS)
+def test_cluster_with_a_client_drains_and_exits(temp_site: Path, signum: int) -> None:
+    """One client runs one short task; on the signal it disconnects, its process exits 0, and so does the cluster."""
+    site = Path(temp_site)
+    proc, log_path = start_cluster(site, '-I', '1')
+    try:
+        hs(site, 'submit', 'sleep', '1')
+        assert until(lambda: hs(site, 'list', '-C', '--count').strip() == '1'), log_path.read_text()[-4000:]
+        assert until(lambda: len(client_rows(site)) == 1), log_path.read_text()[-4000:]
+        status, elapsed = signal_and_wait(proc, signum, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    name = signal.Signals(signum).name
+    assert f'Autoscale stop ({name}: launching no more clients)' in log_text
+    launched = re.findall(r'Autoscale adding client \((\d+), zone: default\)', log_text)
+    assert len(launched) == 1, log_text[-4000:]
+    assert f'Autoscale client disconnected ({launched[0]})' in log_text
+    assert 'exited with status' not in log_text and 'still running after' not in log_text
+    [(_, disconnected_at, evicted)] = client_rows(site)
+    assert disconnected_at is not None and not evicted
+    assert hs(site, 'list', '-S', '--count').strip() == '1'

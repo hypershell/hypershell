@@ -1,57 +1,79 @@
 ---
 slug: autoscaling-cluster-ignores-usr1
-title: "SIGUSR1 drains an autoscaling cluster or server and ends the process"
+title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
 status: in_progress
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
-current_phase: P1
-last_updated: "2026-11-29"
+current_phase: P2
+last_updated: '2026-11-29'
 phases:
-  - id: P1
-    name: "Autoscaling cluster: stop launching on the signal, join the server, wait for launched clients"
-    status: pending
-    satisfies: [R1, R3, R5, R7, R8]
-    depends_on: []
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale.py tests/test_autoscale_failed_launches.py && uv run sphinx-build -W -q docs docs/_build"
-  - id: P2
-    name: "Autoscaling cluster with no client connected ends on the signal (C2)"
-    status: pending
-    satisfies: [R4, R8]
-    depends_on: [P1]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale_failed_launches.py"
-  - id: P3
-    name: "Autoscaling server: stop publishing on the signal, join the server, end with no relay"
-    status: pending
-    satisfies: [R2, R3, R4, R7, R8]
-    depends_on: [P2]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py && uv run sphinx-build -W -q docs docs/_build"
-  - id: P4
-    name: "Idle relays are retired once the server drains (C1)"
-    status: pending
-    satisfies: [R6, R7, R8]
-    depends_on: [P3]
-    parallel: false
-    hammerable: false
-    hill: uphill
-    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py tests/test_relay_fsm.py && uv run sphinx-build -W -q docs docs/_build"
+- id: P1
+  name: 'Autoscaling cluster: stop launching on the signal, join the server, wait
+    for launched clients'
+  status: done
+  satisfies:
+  - R1
+  - R3
+  - R5
+  - R7
+  - R8
+  depends_on: []
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale.py tests/test_autoscale_failed_launches.py
+    && uv run sphinx-build -W -q docs docs/_build
+- id: P2
+  name: Autoscaling cluster with no client connected ends on the signal (C2)
+  status: pending
+  satisfies:
+  - R4
+  - R8
+  depends_on:
+  - P1
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale_failed_launches.py
+- id: P3
+  name: 'Autoscaling server: stop publishing on the signal, join the server, end with
+    no relay'
+  status: pending
+  satisfies:
+  - R2
+  - R3
+  - R4
+  - R7
+  - R8
+  depends_on:
+  - P2
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py
+    && uv run sphinx-build -W -q docs docs/_build
+- id: P4
+  name: Idle relays are retired once the server drains (C1)
+  status: pending
+  satisfies:
+  - R6
+  - R7
+  - R8
+  depends_on:
+  - P3
+  parallel: false
+  hammerable: false
+  hill: uphill
+  verify: uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py
+    tests/test_relay_fsm.py && uv run sphinx-build -W -q docs docs/_build
 review:
-  last_reviewed_commit: ""
+  last_reviewed_commit: ''
   verdict: none
-  blocked_reason: ""
+  blocked_reason: ''
   cycle: 0
 ---
-
 # TECH.md — SIGUSR1 drains an autoscaling cluster or server and ends the process
 
 The **context engine and finite-state machine** for building this fix. The YAML frontmatter above
@@ -109,17 +131,17 @@ lines of `cluster/remote.py`, and put new tests in the new file `tests/test_auto
 **Goal:** SIGUSR1 to an autoscaling cluster with a client connected ends the process with exit 0
 once the client has drained and its process has exited (PLAN 2.1, 2.2).
 
-- [ ] `AutoScaler`: `signalled` flag; signal poll at the top of `init`, `wait`, `check`, `scale`;
+- [x] `AutoScaler`: `signalled` flag; signal poll at the top of `init`, `wait`, `check`, `scale`;
       one INFO line; FINAL. Never reset the signal.
-- [ ] `AutoScalingCluster.run_with_exceptions`: bounded join loop over autoscaler and server; the
+- [x] `AutoScalingCluster.run_with_exceptions`: bounded join loop over autoscaler and server; the
       failed-launches path first and unchanged; stop the autoscaler once the server has ended;
       `server.join()`.
-- [ ] `cluster/watch.py`: a helper that waits for launched processes up to a total bound,
+- [x] `cluster/watch.py`: a helper that waits for launched processes up to a total bound,
       recording each exit (INFO on 0, WARNING with pid, zone, status otherwise) and warning by pid
       for one still running; used by the cluster after `server.join()` with `LAUNCHED_EXIT_WAIT`
       (5 s). Never terminates one (C3).
-- [ ] `docs/_include/signals.rst`: the cluster paragraph and bound (PLAN 2.6), `.. versionchanged:: 2.9.1`.
-- [ ] `tests/test_autoscale_drain.py`: unit tests for the four signal polls (nothing launched,
+- [x] `docs/_include/signals.rst`: the cluster paragraph and bound (PLAN 2.6), `.. versionchanged:: 2.9.1`.
+- [x] `tests/test_autoscale_drain.py`: unit tests for the four signal polls (nothing launched,
       `signalled` set, `exhausted` not set); integration test — autoscaling cluster on loopback with
       one real client and one short task, SIGUSR1 after it completes: exit 0 within the bound,
       client row disconnected and not evicted, launched process exited 0.
@@ -127,6 +149,19 @@ once the client has drained and its process has exited (PLAN 2.1, 2.2).
   CLI drive: research 01 probe 1 in a `temp_site`.
 - **Touches:** `src/hypershell/cluster/remote.py`, `src/hypershell/cluster/watch.py`,
   `docs/_include/signals.rst`, `tests/test_autoscale_drain.py`.
+- **Build notes (2026-11-29):**
+  - The wait for launched clients runs only after a drain (the autoscaler saw SIGUSR1/SIGUSR2,
+    `AutoScaler.stop_signalled()`), not after every server end. The relay's site cluster is an
+    `AutoScalingCluster` and its stop path never sets the signal (relay carve-out), so it keeps its
+    2.9.0 shutdown timing exactly.
+  - `watch.wait_exits` is a new, generic bounded poll; `watch_launched`'s own final (untimed) wait
+    for `RemoteCluster` is left as it is, so non-autoscaling clusters are unchanged. Each exit is
+    recorded through `LaunchActuator.clean()` (its existing INFO/WARNING lines), and a client still
+    running gets one WARNING naming pid and zone.
+  - CLI drive (research 01 probe 1, throwaway site, `-I 1 -Y 1 --launcher env`, two `sleep 1`
+    tasks completed): exit 0, **1.9 s** from SIGUSR1 to exit; the client row has `disconnected_at`
+    and `evicted = 0`; the log shows `Autoscale stop (SIGUSR1: launching no more clients)` and
+    `Autoscale client disconnected (<pid>)`.
 
 ## Phase P2 — Autoscaling cluster with no client connected ends on the signal (C2)
 **Satisfies:** R4 (cluster), R8 (cluster with none connected) · **Depends on:** P1
