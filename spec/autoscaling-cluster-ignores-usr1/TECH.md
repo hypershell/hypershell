@@ -1,0 +1,193 @@
+---
+slug: autoscaling-cluster-ignores-usr1
+title: "SIGUSR1 drains an autoscaling cluster or server and ends the process"
+kind: fix
+appetite: small
+status: in_progress
+branch: fix/autoscaling-cluster-ignores-usr1
+base: develop
+current_phase: P1
+last_updated: "2026-11-29"
+phases:
+  - id: P1
+    name: "Autoscaling cluster: stop launching on the signal, join the server, wait for launched clients"
+    status: pending
+    satisfies: [R1, R3, R5, R7, R8]
+    depends_on: []
+    parallel: false
+    hammerable: false
+    hill: uphill
+    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale.py tests/test_autoscale_failed_launches.py && uv run sphinx-build -W -q docs docs/_build"
+  - id: P2
+    name: "Autoscaling cluster with no client connected ends on the signal (C2)"
+    status: pending
+    satisfies: [R4, R8]
+    depends_on: [P1]
+    parallel: false
+    hammerable: false
+    hill: uphill
+    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale_failed_launches.py"
+  - id: P3
+    name: "Autoscaling server: stop publishing on the signal, join the server, end with no relay"
+    status: pending
+    satisfies: [R2, R3, R4, R7, R8]
+    depends_on: [P2]
+    parallel: false
+    hammerable: false
+    hill: uphill
+    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py && uv run sphinx-build -W -q docs docs/_build"
+  - id: P4
+    name: "Idle relays are retired once the server drains (C1)"
+    status: pending
+    satisfies: [R6, R7, R8]
+    depends_on: [P3]
+    parallel: false
+    hammerable: false
+    hill: uphill
+    verify: "uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py tests/test_relay_fsm.py && uv run sphinx-build -W -q docs docs/_build"
+review:
+  last_reviewed_commit: ""
+  verdict: none
+  blocked_reason: ""
+  cycle: 0
+---
+
+# TECH.md — SIGUSR1 drains an autoscaling cluster or server and ends the process
+
+The **context engine and finite-state machine** for building this fix. The YAML frontmatter above
+is the resume ground-truth (read it with
+`uv run python .agents/factory/bin/next_phase.py spec/autoscaling-cluster-ignores-usr1/TECH.md`);
+the per-phase checklists below are the work. `hs-build` executes the next actionable phase, runs
+its `verify:` command, updates state via `uv run python .agents/factory/bin/set_phase.py …`, and
+makes one atomic code+state commit.
+
+- **Vision / requirements (locked):** [`GOAL.md`](GOAL.md) — R-IDs are the contract.
+- **Authoritative design:** [`PLAN.md`](PLAN.md).
+- **Backing research:** [`research/00-digest.md`](research/00-digest.md) + two briefs.
+
+**Gate before build.** GOAL C1 to C4 are open for the foreman. P1 does not depend on any of them
+except C3 (its last step, the wait for launched clients); P2 is C2; P4 is C1; the docs wording of
+the bound is C4. A ruling other than the GOAL's proposal amends that phase here before it is built.
+
+**Cherry-pick to 2.9.1.** This branch is cherry-picked onto `master` (tag `2.9.0`). Keep every edit
+inside the regions PLAN §4 names as unchanged since `2.9.0`; do not touch the `output` parameter
+lines of `cluster/remote.py`, and put new tests in the new file `tests/test_autoscale_drain.py`.
+
+## Frontmatter field reference
+
+- `status` (top): `planned | in_progress | blocked | in_review | done`
+- `appetite`: `small | big` — caps phase count and build-iteration budget (circuit breaker).
+- phase `status`: `pending | in_progress | done | blocked`
+- `satisfies`: GOAL R-IDs this phase delivers (traceability anchor for `hs-review`).
+- `depends_on`: phase ids that must be `done` first.
+- `parallel`: false throughout: every phase edits `cluster/remote.py` or `cluster/topology.py` and
+  the one new test file.
+- `hammerable`: false throughout: each phase is a correctness phase.
+- `hill`: `uphill` → `crest` → `downhill`.
+- `attempts`: durable failed-verify counter, bumped by `set_phase.py --phase P<n> --record-attempt`.
+- `verify`: the exact command that proves the phase.
+- `review.cycle`: completed review passes.
+
+## Conventions (apply to every phase)
+
+- Commit conventions, code style, and load-bearing invariants come from
+  [`AGENTS.md`](../../AGENTS.md). Invariants touched: §5, §6, §8, §11, §12
+  ([`.agents/factory/invariants.md`](../../.agents/factory/invariants.md)).
+- One phase per `hs-build` invocation; one atomic commit with the code and the `TECH.md` state
+  change, subject `[fix] Build autoscaling-cluster-ignores-usr1 P<n>: …`. **No `Co-Authored-By`.**
+- No command-line change (CLI ruling, 2026-11-29). If one starts to look necessary, STOP and raise
+  it with the foreman; do not build it.
+- Never `reset_signal()`. Tests that set `signal.RECEIVED` restore it (monkeypatch), as
+  `tests/test_relay_fsm.py` does.
+- Integration tests bind loopback (`127.0.0.1`) and pick a free port; child processes run in their
+  own session and are killed in `finally`.
+
+---
+
+## Phase P1 — Autoscaling cluster: stop launching on the signal, join the server, wait for launched clients
+**Satisfies:** R1, R3, R5, R7 (cluster part), R8 (cluster with a client) · **Depends on:** —
+**Goal:** SIGUSR1 to an autoscaling cluster with a client connected ends the process with exit 0
+once the client has drained and its process has exited (PLAN 2.1, 2.2).
+
+- [ ] `AutoScaler`: `signalled` flag; signal poll at the top of `init`, `wait`, `check`, `scale`;
+      one INFO line; FINAL. Never reset the signal.
+- [ ] `AutoScalingCluster.run_with_exceptions`: bounded join loop over autoscaler and server; the
+      failed-launches path first and unchanged; stop the autoscaler once the server has ended;
+      `server.join()`.
+- [ ] `cluster/watch.py`: a helper that waits for launched processes up to a total bound,
+      recording each exit (INFO on 0, WARNING with pid, zone, status otherwise) and warning by pid
+      for one still running; used by the cluster after `server.join()` with `LAUNCHED_EXIT_WAIT`
+      (5 s). Never terminates one (C3).
+- [ ] `docs/_include/signals.rst`: the cluster paragraph and bound (PLAN 2.6), `.. versionchanged:: 2.9.1`.
+- [ ] `tests/test_autoscale_drain.py`: unit tests for the four signal polls (nothing launched,
+      `signalled` set, `exhausted` not set); integration test — autoscaling cluster on loopback with
+      one real client and one short task, SIGUSR1 after it completes: exit 0 within the bound,
+      client row disconnected and not evicted, launched process exited 0.
+- **Verify:** `uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale.py tests/test_autoscale_failed_launches.py && uv run sphinx-build -W -q docs docs/_build`;
+  CLI drive: research 01 probe 1 in a `temp_site`.
+- **Touches:** `src/hypershell/cluster/remote.py`, `src/hypershell/cluster/watch.py`,
+  `docs/_include/signals.rst`, `tests/test_autoscale_drain.py`.
+
+## Phase P2 — Autoscaling cluster with no client connected ends on the signal (C2)
+**Satisfies:** R4 (cluster), R8 (cluster with none connected) · **Depends on:** P1
+**Goal:** a signalled cluster whose server never received a heartbeat, and with no launched client
+still running, stops its server and exits 0 (PLAN 2.3).
+
+- [ ] In the P1 join loop, after the signal: when the autoscaler is halted, `actuator.clean()`
+      leaves no client running and `server.heartmonitor.machine.startup_phase` is true,
+      `server.stop(wait=True)`; log one DEBUG line as the relay does ("No client ever connected").
+- [ ] Tests: `-I 0`, no task, SIGUSR1 → exit 0 within 10 s; a launched client still in
+      `--delay-start` at the signal → it registers, drains, the cluster exits 0; a cluster whose
+      client connected and left before the signal → exit 0 without the stop (server ends itself).
+- **Verify:** `uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale_failed_launches.py`;
+  CLI drive: research 01 probe 2.
+- **Touches:** `src/hypershell/cluster/remote.py`, `tests/test_autoscale_drain.py`.
+
+## Phase P3 — Autoscaling server: stop publishing on the signal, join the server, end with no relay
+**Satisfies:** R2, R3, R4 (server), R7 (server part), R8 (server) · **Depends on:** P2
+**Goal:** SIGUSR1 to `hs server --autoscaling` publishes nothing new, and the process exits 0 once
+its relays are gone, or at once if none ever connected (PLAN 2.4).
+
+- [ ] `TopologyPublisher`: signal poll at the top of `wait` and `check`; one INFO line; FINAL
+      (P4 replaces FINAL with DRAIN).
+- [ ] `AutoScalingServer.run_with_exceptions`: the P1/P2 loop shape, with the publisher in place of
+      the autoscaler and no launched processes.
+- [ ] `docs/_include/signals.rst`: extend the paragraph to the autoscaling server.
+- [ ] Tests: unit — a signalled publisher neither plans nor publishes; integration — no relay,
+      SIGUSR1 → exit 0 within 10 s.
+- **Verify:** `uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py && uv run sphinx-build -W -q docs docs/_build`.
+- **Touches:** `src/hypershell/cluster/topology.py`, `docs/_include/signals.rst`,
+  `tests/test_autoscale_drain.py`.
+
+## Phase P4 — Idle relays are retired once the server drains (C1)
+**Satisfies:** R6, R7 (relay part), R8 (server with a relay) · **Depends on:** P3
+**Goal:** a relay holding no site client at the signal ends through its retirement path, so the
+server exits 0 within one relay heartbeat period plus 10 s (PLAN 2.5).
+
+- [ ] `TopologyPublisherState.DRAIN` with an `actions` entry: every period, snapshot the registry,
+      find idle instances (every identity `clients == 0`; a record without an instance key stands
+      alone), republish the last topology with the same version, entries and `checks`, and
+      `retired` extended by their identities. Ends only by `halt()`.
+- [ ] `docs/_include/signals.rst`: the relay part of the bound (one `relay.heartrate` period).
+- [ ] Tests: unit — DRAIN retires exactly the idle instances, never part of one, and never changes
+      version or entries; integration — `hs server --autoscaling` with an idle `hs relay`
+      (`--launcher true`, as `tests/test_relay_fsm.py::start_relay`), SIGUSR1 to the server: the
+      relay exits 0, then the server exits 0 within the bound.
+- [ ] If the retired relay does not exit 0, STOP and report to the foreman (a relay change is out
+      of scope).
+- **Verify:** `uv run pytest -v tests/test_autoscale_drain.py tests/test_topology_server.py tests/test_relay_fsm.py && uv run sphinx-build -W -q docs docs/_build`;
+  CLI drive: research 02 probe.
+- **Touches:** `src/hypershell/cluster/topology.py`, `docs/_include/signals.rst`,
+  `tests/test_autoscale_drain.py`.
+
+---
+
+## How `hs-build` drives this
+
+1. `next_phase.py` prints the next actionable phase.
+2. Pre-flight: clean tree, on `branch`, `base` reachable.
+3. Execute every `[ ]` in the phase (consult `PLAN.md` / `research/` for detail).
+4. Run the phase's `verify:` command — never advance on a checkbox alone.
+5. Amend this file if reality diverges (note it in the commit body). STOP and escalate only on a
+   `GOAL.md` contradiction.
+6. Mark the phase `done`, advance `current_phase`, `--touch`; one `[fix]` commit; stop and report.
