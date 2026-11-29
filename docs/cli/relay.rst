@@ -43,7 +43,7 @@ Description
    ``hyper-shell``.
 
 .. versionadded:: 2.10.0
-   ``--capture`` and ``-o``/``--output`` (see :ref:`captured output at a site <cli_relay_output>`).
+   :pr:`131`: ``--capture`` and ``-o``/``--output`` (see :ref:`captured output at a site <cli_relay_output>`).
 
 .. _cli_relay_topology:
 
@@ -131,6 +131,7 @@ Captured output at a site
 -------------------------
 
 .. versionadded:: 2.10.0
+   :pr:`131`
 
 Describe a relay's captured output in its configuration, as the rest of a relay deployment is:
 set ``task.output`` where the relay reads its configuration (its file, or ``HYPERSHELL_TASK_OUTPUT``
@@ -162,7 +163,7 @@ own spool, without a destination), and ``--capture -o DEST`` names the destinati
 ``--capture`` is refused, as is a destination given by ``-o`` that cannot be used (exit status 2).
 
 .. versionchanged:: 2.10.0
-   ``--capture`` and ``-o``/``--output``. Site *clients* are handed the destination as
+   :pr:`131`: ``--capture`` and ``-o``/``--output``. Site *clients* are handed the destination as
    ``--capture -o`` on their command line, not in their environment.
 
 What a relay does not do
@@ -182,7 +183,7 @@ keeps it running when that hop fails. It is not meant for, and does not provide:
   <cli_relay_output>`).
 
 .. versionchanged:: 2.10.0
-   Captured output at a site is reachable upstream through a configured ``task.output``
+   :pr:`131`: captured output at a site is reachable upstream through a configured ``task.output``
    destination.
 
 A task cut for the relay upstream but not yet confirmed when the relay dies (or when its connection

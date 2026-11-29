@@ -52,8 +52,13 @@ Design elements include but are not limited to:
 .. admonition:: What's new
     :class: tip
 
-    *HyperShell* 2.9 is released. Highlights:
+    *HyperShell* 2.9 is released, and 2.10 is in pre-release. Highlights:
 
+    * **Captured output by destination (2.10.0a1):** with ``--capture``, or ``task.output`` set in
+      configuration, each task's output can be stored in a directory (``file://``) or on S3
+      (``s3://``); the local spool is sharded and can be trimmed, and ``hs info`` and ``hs run``
+      read output wherever the task ran, a relay site included. Install it with
+      ``pip install --pre hypershell``.
     * **Zones and relays:** place tasks and clients by name, and run one campaign across several
       sites. With ``--autoscaling``, ``hs cluster`` scales each zone on its own, and ``hs server``
       spreads clients across relay sites within the bounds each relay sets.

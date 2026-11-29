@@ -577,7 +577,7 @@ Two *HyperShell* features rely on SSH:
   reachable from the reader's host. The file is streamed to the reader; no copy is kept.
 
 .. versionchanged:: 2.10.0
-   Output fetched over SFTP is streamed, not copied into the reader's site. Output stored at an
+   :pr:`131`: output fetched over SFTP is streamed, not copied into the reader's site. Output stored at an
    ``s3://`` destination is read from the store, not over SSH: access to it is governed by the
    store's credentials, which come from the standard AWS configuration (environment variables,
    profiles, the shared configuration and credentials files) and are never kept in *HyperShell*'s

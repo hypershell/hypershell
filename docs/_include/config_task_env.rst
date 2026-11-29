@@ -61,7 +61,7 @@ A few common environment variables are defined for every task.
     Absolute file path where resource metrics are written (if defined).
 
 .. versionchanged:: 2.10.0
-   While the client captures a file (``--capture`` for ``TASK_OUTPATH`` and ``TASK_ERRPATH``,
+   :pr:`131`: while the client captures a file (``--capture`` for ``TASK_OUTPATH`` and ``TASK_ERRPATH``,
    ``--monitor`` for ``TASK_CSVPATH``), its path names the task's spool file under the site's
    ``lib/task/`` directory, sharded by the last four hex digits of the task id
    (``lib/task/<xx>/<yy>/<id>.out``), so that no directory holds more than 256 entries above the

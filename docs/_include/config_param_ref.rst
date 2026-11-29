@@ -826,6 +826,7 @@
         .. only:: html
 
             .. versionadded:: 2.10.0
+               :pr:`131`
 
     ``.spool_keep``
         Spool files each *client* keeps once they are stored at ``task.output`` (default: none,
@@ -841,6 +842,7 @@
         .. only:: html
 
             .. versionadded:: 2.10.0
+               :pr:`131`
 
 ``[ssh]``
     SSH configuration section.

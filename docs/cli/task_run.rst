@@ -38,7 +38,7 @@ Description
    field with no value; a bare ``cores`` was stored as empty.
 
 .. versionchanged:: 2.10.0
-   The task's <stdout> and <stderr> are read from the location the task records, wherever its
+   :pr:`131`: the task's <stdout> and <stderr> are read from the location the task records, wherever its
    *client* stored them (see :ref:`Captured Output <config_captured_output>`), and printed with
    their bytes unchanged.
 

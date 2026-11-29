@@ -26,7 +26,7 @@ Description
    read as local time.
 
 .. versionchanged:: 2.10.0
-   ``--stdout``, ``--stderr`` and ``--perf`` read the location the task records, and print its
+   :pr:`131`: ``--stdout``, ``--stderr`` and ``--perf`` read the location the task records, and print its
    bytes unchanged (output that is not text no longer fails). A file fetched over SFTP is streamed,
    not copied into the reader's site; copies an earlier release left there are still read.
 

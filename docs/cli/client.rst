@@ -58,7 +58,7 @@ Description
    takes a value past it and runs, with one warning. A negative ``-R``/``--ratelimit`` is refused.
 
 .. versionchanged:: 2.10.0
-   ``-o``/``--output`` given with ``--capture`` names the destination for captured files (see
+   :pr:`131`: ``-o``/``--output`` given with ``--capture`` names the destination for captured files (see
    :ref:`Captured Output <config_captured_output>`), in place of ``task.output``; before, the two
    options were refused together. Without ``--capture``, ``-o`` is still the merged output stream,
    and ``-e`` with ``--capture`` is still refused. A destination set by ``task.output`` turns capture

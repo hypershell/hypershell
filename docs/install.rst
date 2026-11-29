@@ -69,6 +69,7 @@ the package directly from the package index, the following optional `extras` are
   :ref:`captured output <config_captured_output>`).
 
   .. versionadded:: 2.10.0
+     :pr:`131`
 
 Extras can be combined, e.g. ``'hypershell[postgres,uuid7]'``.
 

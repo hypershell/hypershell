@@ -125,6 +125,7 @@ Captured Output
 ---------------
 
 .. versionadded:: 2.10.0
+   :pr:`131`
 
 |
 

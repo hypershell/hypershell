@@ -215,7 +215,7 @@ filesystem or in object storage instead, which also turns capture on (or give th
 one run with ``--capture -o``; see :ref:`Captured Output <config_captured_output>`).
 
 .. versionchanged:: 2.10.0
-   Captured files are spooled in sharded directories and may be stored at a destination; a
+   :pr:`131`: captured files are spooled in sharded directories and may be stored at a destination; a
    destination set by ``task.output`` turns capture on.
 
 See the full documentation for environment variables under :ref:`configuration <config>`.
