@@ -807,6 +807,41 @@
                starts (exit status 3), naming the key, the range and the file or variable it came
                from.
 
+    ``.output``
+        Destination for captured task output (default: none, output stays in the client's spool).
+
+        A URL template naming a directory or prefix, such as ``file:///scratch/run/{group}/``, a
+        plain absolute path, or ``s3://bucket/prefix/`` (the ``s3`` extra). Setting it turns
+        capture on for ``hs client``, ``hs cluster`` and ``hs relay``, as ``--capture`` does, unless
+        ``-o`` or ``-e`` is given without ``--capture`` (the merged output streams);
+        ``--capture -o DEST`` names a destination in its place. Each finished task's files are
+        stored under it, and the task records where they went: under ``file://`` sharded by task id as in the spool, under ``s3://`` as
+        ``<prefix>/<id>.out``, ``.err`` and ``.csv``. The template
+        takes the task's arguments as a command template does, with ``{id}``, ``{attempt}``,
+        ``{group}``, ``{client_host}``, ``{slot}`` and ``{slot_count}`` as named fields. A value
+        that does not begin with a known scheme or ``/`` stops the command before it starts (exit
+        status 3). Launched *clients* are given the destination as ``--capture -o``. See
+        :ref:`Captured Output <config_captured_output>`.
+
+        .. only:: html
+
+            .. versionadded:: 2.10.0
+
+    ``.spool_keep``
+        Spool files each *client* keeps once they are stored at ``task.output`` (default: none,
+        every spool file is kept).
+
+        A number of tasks: once a task's results have been handed to the *server*, the *client*
+        keeps the spool files of the newest this many such tasks and removes older ones, each only
+        when its stored copy exists. ``0`` removes each task's spool files as soon as its results
+        are handed over. Spool files are never removed without a ``task.output`` destination, since
+        the spool is then the only copy. The count is per *client* process; files a *client* still
+        keeps when it exits stay. See :ref:`Captured Output <config_captured_output_retention>`.
+
+        .. only:: html
+
+            .. versionadded:: 2.10.0
+
 ``[ssh]``
     SSH configuration section.
 

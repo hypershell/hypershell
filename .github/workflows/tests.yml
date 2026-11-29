@@ -147,7 +147,7 @@ jobs:
       - name: Assert full install needs no compiler
         run: |
           uv venv --python ${{ matrix.python-version }}
-          uv pip install --only-binary=:all: "$(echo dist/*.whl)[postgres,uuid7,zstd,cron]"
+          uv pip install --only-binary=:all: "$(echo dist/*.whl)[postgres,uuid7,zstd,cron,s3]"
 
   # Catches the class of bug that broke the 2.8.0 PyPI upload (README failed to render) plus other
   # packaging-metadata regressions, before they reach a release. Python-independent, so no matrix.

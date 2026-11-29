@@ -60,6 +60,7 @@ from hypershell.core.logging import Logger, INSTANCE
 from hypershell.core.queue import QueueClient, QueueConfig
 from hypershell.core.reconnect import UpstreamLink, LinkDown, TLSMismatchError
 from hypershell.core.thread import Thread, join_waking
+from hypershell.core import io as output_io
 from hypershell.core.tls import (TLSConfig, TLSError, DEFAULT_HANDSHAKE, handshake_seconds,
                                  from_namespace as tls_from_namespace)
 from hypershell.core.types import parse_period, UnitError, ranged
@@ -511,6 +512,13 @@ class RelayThread(Thread):
         remote_exe (str, optional):
             Program every site client, of every zone, is launched as.
             See :const:`~hypershell.cluster.remote.DEFAULT_REMOTE_EXE`.
+
+        capture (bool, optional):
+            Site clients, of every zone, capture each task's output (default: False).
+
+        output (str, optional):
+            Output destination template every capturing site client is handed as ``--capture -o``;
+            a task's files are stored there and its row records where they went.
     """
 
     cluster: AutoScalingCluster
@@ -564,7 +572,9 @@ class RelayThread(Thread):
                  max_size: Optional[int] = None,
                  init_size: Optional[int] = None,
                  advertise: Optional[str] = None,
-                 remote_exe: Optional[str] = None) -> None:
+                 remote_exe: Optional[str] = None,
+                 capture: bool = False,
+                 output: Optional[str] = None) -> None:
         """Initialize the site and the upstream side."""
         bundlesize = site_bundlesize(bundlesize, num_threads)
         remote_exe = remote_exe or DEFAULT_REMOTE_EXE
@@ -584,12 +594,12 @@ class RelayThread(Thread):
                                     template=template, client_timeout=client_timeout,
                                     period=period, evict_after=evict, init_size=fallback.init,
                                     min_size=fallback.min, max_size=fallback.max, view=self.view,
-                                    advertise=advertise, remote_exe=remote_exe)
+                                    advertise=advertise, remote_exe=remote_exe, capture=capture, output=output)
         self.fleets = [zone_fleet(zone_launch(self.cluster, name, launcher=settings[name]['launcher'],
                                               launcher_args=settings[name]['launcher_args'],
                                               num_threads=num_threads, bundlesize=bundlesize, bundlewait=bundlewait,
                                               template=template, client_timeout=client_timeout, tls=tls,
-                                              remote_exe=remote_exe),
+                                              remote_exe=remote_exe, capture=capture, output=output),
                                   name, size=settings[name]['size'], period=period,
                                   init_size=bounds[name][1].init, min_size=bounds[name][1].min,
                                   max_size=bounds[name][1].max, view=self.view)
@@ -1038,7 +1048,7 @@ APP_USAGE = f"""\
 Usage:
   hs relay [-h] [-H ADDR] [-p NUM] [--no-tls] [--zone NAME ...] [-N NUM] [--launcher CMD]
            [--launcher-args ARGS] [--remote-exe PATH] [--bind ADDR] [--advertise ADDR]
-           [--port NUM] [--database PATH]
+           [--port NUM] [--database PATH] [--capture [-o DEST]]
 
   Run relay for one site.\
 """
@@ -1092,6 +1102,10 @@ APP_HELP = f"""\
   that a newer relay at its site supersedes asks for no more work, launches no client,
   hands back the tasks no client has started, lets its clients finish, and exits.
 
+  Site clients capture each task's output with --capture, or when [task] output names a
+  destination for it; -o/--output given with --capture names the destination instead of
+  [task] output. Site clients are handed the destination as options (--capture -o).
+
   If the upstream server cannot be reached, the site keeps running and results are kept in
   the relay database; the relay connects again with backoff, then returns them before it
   asks for more work.
@@ -1118,6 +1132,8 @@ Options:
       --advertise     ADDR  Address site clients dial instead (default: by --bind).
       --port          NUM   Port of relay-local server (default: {DEFAULT_RELAY_PORT}).
       --database      PATH  Path to relay database (default: <lib>/relay/<host>.db).
+      --capture             Site clients capture task <stdout> and <stderr> (default: when task.output is set).
+  -o, --output        DEST  Destination for captured files, with --capture (default: task.output).
   -h, --help                Show this message and exit.\
 """
 
@@ -1168,6 +1184,13 @@ class RelayApp(ReadingMixin, Application):
 
     database: Optional[str] = None
     interface.add_argument('--database', default=database)
+
+    capture: bool = False
+    interface.add_argument('--capture', action='store_true')
+
+    # None when not given, so the option can be told from `task.output` (see `output`).
+    output_path: Optional[str] = None
+    interface.add_argument('-o', '--output', default=output_path, dest='output_path')
 
     # Refused: orphan recovery upstream rests on confirmation.
     no_confirm: bool = False
@@ -1243,7 +1266,9 @@ class RelayApp(ReadingMixin, Application):
                              evict=self.durations['server.evict'],
                              period=self.site_period,
                              advertise=self.advertise_host,
-                             remote_exe=self.client_exe)
+                             remote_exe=self.client_exe,
+                             capture=self.capture or self.output is not None,
+                             output=self.output)
         try:
             thread.start()
             join_waking(thread)
@@ -1259,6 +1284,8 @@ class RelayApp(ReadingMixin, Application):
             raise ArgumentError('A relay cannot run with --no-confirm (upstream failover rests on confirmation)')
         if self.advertise is not None and not self.advertise.strip():
             raise ArgumentError('Expected an address for --advertise (given an empty value)')
+        if self.output_path is not None and not self.capture:
+            raise ArgumentError('Cannot specify -o/--output without --capture (a relay has no merged output stream)')
         if upstream_key() == DEFAULT_AUTH:
             log.warning('Using default upstream key - do not use this in production!')
         if self.no_tls or not config.relay.upstream.tls.get('enabled', True):
@@ -1273,6 +1300,7 @@ class RelayApp(ReadingMixin, Application):
         self.durations  # noqa: checked when first read
         self.check_bounds()
         self.check_handshake()
+        self.output  # noqa: refused here, before the site is touched
 
     @staticmethod
     def check_handshake() -> None:
@@ -1282,6 +1310,19 @@ class RelayApp(ReadingMixin, Application):
                 handshake_seconds(config.server.tls.get('handshake', DEFAULT_HANDSHAKE))
             except TLSError as error:
                 raise ArgumentError(str(error)) from error
+
+    @functools.cached_property
+    def output(self: RelayApp) -> Optional[str]:
+        """The output destination site clients store captured output at, checked; None if there is none.
+
+        It is -o/--output given with --capture, else `task.output` (not read when the option is given).
+        A destination set by `task.output` alone turns the site clients' capture on, so a relay can be
+        described by its configuration alone, and their output is reachable from wherever the
+        destination is, upstream included.
+        """
+        if self.capture and self.output_path is not None:
+            return output_io.option_destination(self.output_path)
+        return output_io.configured_destination()
 
     @functools.cached_property
     def advertise_host(self: RelayApp) -> Optional[str]:

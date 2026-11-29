@@ -128,6 +128,12 @@ class SSHConnection:
         log.trace(f'GET {self.config.hostname}:{remote_path} -> {local_path}')
         self.sftp.get(remote_path, local_path)
 
+    def open_file(self: SSHConnection, remote_path: str, mode: str = 'rb') -> IO:
+        """Open a remote file over SFTP; it stays readable while this connection is open."""
+        self.open_sftp()
+        log.trace(f'OPEN {self.config.hostname}:{remote_path}')
+        return self.sftp.open(remote_path, mode=mode)
+
     def put_file(self: SSHConnection, local_path: str, remote_path: str) -> None:
         """Use SFTP to copy local file to remote file."""
         self.open_sftp()

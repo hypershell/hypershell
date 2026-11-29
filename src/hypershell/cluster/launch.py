@@ -190,7 +190,8 @@ def client_launch(remote_exe: str,
                   ratelimit: float = None,
                   tls_enabled: bool = True,
                   zone: Optional[str] = None,
-                  expose_zone: bool = False) -> ClientLaunch:
+                  expose_zone: bool = False,
+                  output: Optional[str] = None) -> ClientLaunch:
     """
     Build the client invocation for a cluster launch.
 
@@ -220,6 +221,10 @@ def client_launch(remote_exe: str,
     never replaced, and Open MPI is not asked to forward :const:`ZONE_ENV`: the launcher reads it
     where it starts, and the client gets its zone from `--zone` alone.
 
+    With `capture`, the clients are given `--capture`, and with `output` (the output destination
+    template the launching command checked) also `-o` and that destination, in every mode, so a
+    client reads no `task.output` of its own. Without `capture`, `output` is not used.
+
     The calling process's environment is read, never modified.
 
     Example:
@@ -234,7 +239,7 @@ def client_launch(remote_exe: str,
                              no_confirm=no_confirm, capture=capture, monitor=monitor,
                              client_cores=client_cores, client_memory=client_memory,
                              client_timeout=client_timeout, task_timeout=task_timeout, ratelimit=ratelimit,
-                             tls_enabled=tls_enabled, zone=zone)
+                             tls_enabled=tls_enabled, zone=zone, output=output)
     if ssh_host is not None:
         if expose_zone:
             raise ValueError('An SSH launch does not expose its zone (a launcher mode does)')
@@ -474,8 +479,8 @@ def plain_seconds(value: float) -> str:
     """
     Seconds written as a plain decimal, never with an exponent.
 
-    A client of an earlier release reads the word with float(), and a client of this release with
-    the duration forms, which take no exponent. A value str() writes without one is written the same.
+    The client reads the word with the duration forms, which take no exponent. A value str() writes
+    without one is written the same.
 
     Example:
         >>> plain_seconds(-600.0), plain_seconds(0), plain_seconds(1e-05)
@@ -487,10 +492,7 @@ def plain_seconds(value: float) -> str:
 def plain_rate(value: int | float) -> str:
     """
     Tasks per second as a word a client reads back exactly: a whole rate as an integer, any other as
-    a plain decimal.
-
-    A client of an earlier release reads the word with int(), so a whole rate keeps that form; a
-    fractional rate needs a client of this release.
+    a plain decimal (never with an exponent).
 
     Example:
         >>> plain_rate(5), plain_rate(5.0), plain_rate(0), plain_rate(0.5), plain_rate(1e-05)
@@ -516,8 +518,9 @@ def client_options(address: Tuple[str, int],
                    task_timeout: Optional[int],
                    ratelimit: Optional[float],
                    tls_enabled: bool,
-                   zone: Optional[str]) -> List[str]:
-    """The `hs client` options shared by every launch mode (never the key)."""
+                   zone: Optional[str],
+                   output: Optional[str] = None) -> List[str]:
+    """The `hs client` options shared by every launch mode (never the key); `output` only with `capture`."""
     host, port = address
     options = ['-H', host, '-p', str(port), '-N', str(num_threads), '-b', str(bundlesize),
                '-w', plain_seconds(bundlewait), '-t', template, '-d', plain_seconds(delay_start), '-S', str(task_signalwait)]
@@ -525,6 +528,8 @@ def client_options(address: Tuple[str, int],
         options.append('--no-confirm')
     if capture:
         options.append('--capture')
+        if output:
+            options.extend(['-o', output])
     if monitor:
         options.append('--monitor')
     if client_cores is not None:

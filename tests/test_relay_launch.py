@@ -819,3 +819,145 @@ def test_relay_fences_the_launch_of_every_zone_before_connecting(monkeypatch) ->
     with pytest.raises(SiteStarted):
         clean.run_with_exceptions()
     assert len(links) == 1 and started.is_set()
+
+
+# --- Captured output at the site ----------------------------------------------------------------
+
+
+DESTINATION = 's3://hs-test/campaign/{group}/'
+
+OUTPUT_ENV = 'HYPERSHELL_TASK_OUTPUT'
+"""The variable form of `task.output`: configuration the relay reads, never set by a launch."""
+
+
+def handed(launch: ClientLaunch, destination: str = DESTINATION) -> bool:
+    """True when the launch gives the client `--capture -o <destination>`."""
+    argv = launch.argv
+    return any(argv[i:i + 3] == ['--capture', '-o', destination] for i in range(len(argv)))
+
+
+def fleet_launches(relay: RelayThread) -> List[ClientLaunch]:
+    """The launch of the cluster's own fleet and of each further fleet."""
+    return [relay.cluster.autoscaler.machine.launch, *(fleet.machine.launch for fleet in relay.fleets)]
+
+
+@mark.unit
+@mark.parametrize('launcher', ['srun --exact', 'mpirun -np 1', None])
+def test_site_clients_capture_under_a_destination(launcher: str, monkeypatch) -> None:
+    """Given a destination, every zone's site clients are launched with `--capture -o <destination>`, never
+    with it in their environment; Open MPI is asked to forward the key alone."""
+    monkeypatch.delenv(OMPI_ENV_LIST, raising=False)
+    relay = RelayThread(address=('127.0.0.1', free_port()), zones=['cpu', 'gpu'], launcher=launcher,
+                        capture=True, output=DESTINATION)
+    for launch in fleet_launches(relay):
+        assert handed(launch) and '--monitor' not in launch.argv
+        assert OUTPUT_ENV not in launch.env
+        if launcher and launcher.startswith('mpirun'):
+            assert launch.env[OMPI_ENV_LIST].split(';') == [AUTH_ENV]
+
+
+@mark.unit
+def test_site_clients_without_a_destination_never_capture() -> None:
+    """Without a destination, site clients capture nothing and are handed nothing, as before."""
+    relay = RelayThread(address=('127.0.0.1', free_port()), zones=['cpu', 'gpu'], launcher='srun')
+    for launch in fleet_launches(relay):
+        assert '--capture' not in launch.argv
+        assert set(launch.env) == {AUTH_ENV, ZONE_ENV}
+    cluster = site_cluster(address=('127.0.0.1', free_port()), output=DESTINATION)  # Not capturing: not handed over
+    assert '--capture' not in site_launch(cluster).argv and DESTINATION not in site_launch(cluster).argv
+    launch = zone_launch(cluster, 'gpu', capture=True)  # Capturing without a destination: the clients' own spool
+    assert '--capture' in launch.argv and '-o' not in launch.argv and OUTPUT_ENV not in launch.env
+
+
+@mark.unit
+def test_destination_crosses_the_site_fence(tmp_path: Path) -> None:
+    """Task settings are not relay settings: their variables survive the scrub, and the `[task]` table
+    survives in the site's copy of the configuration file (site clients read `task.spool_keep` there)."""
+    path, target = tmp_path / 'config.toml', tmp_path / 'relay.db.site.toml'
+    path.write_text(f'[relay.upstream]\nauth = "{KEY}"\n[task]\noutput = "{DESTINATION}"\nspool_keep = 0\n')
+    environ = {**relay_environment(config_file=str(path)), OUTPUT_ENV: DESTINATION,
+               'HYPERSHELL_TASK_SPOOL_KEEP': '0'}
+    removed = scrub_environment(KEY, environ, site_config=str(target))
+    assert OUTPUT_ENV not in removed and 'HYPERSHELL_TASK_SPOOL_KEEP' not in removed
+    assert environ[OUTPUT_ENV] == DESTINATION
+    assert environ['HYPERSHELL_CONFIG_FILE'] == str(target)
+    assert tomllib.loads(target.read_text())['task'] == {'output': DESTINATION, 'spool_keep': 0}
+
+
+@mark.unit
+@mark.parametrize('value, expected', [(None, None), ('', None), (DESTINATION, DESTINATION),
+                                      ('/scratch/out/{group}', '/scratch/out/{group}')])
+def test_relay_output_from_configuration(monkeypatch, value: str, expected: str) -> None:
+    """The relay reads its destination from `task.output`; unset or empty is none (its site clients do not capture)."""
+    from hypershell.core import io as output_io
+    layers = {'default': {'task': {'output': '<none>'}}}
+    if value is not None:
+        layers['env'] = {'task': {'output': value}}
+    monkeypatch.setattr(output_io, 'config', Configuration(**layers))
+    assert RelayApp.from_cmdline([]).output == expected
+
+
+@mark.unit
+def test_relay_output_by_variable_reaches_site_clients(monkeypatch) -> None:
+    """A relay given `task.output_env` resolves it, and its site clients capture under that destination."""
+    from hypershell.core import io as output_io
+    monkeypatch.setenv('CAMPAIGN_OUTPUT', DESTINATION)
+    layers = {'default': {'task': {'output': '<none>'}}, 'env': {'task': {'output_env': 'CAMPAIGN_OUTPUT'}}}
+    monkeypatch.setattr(output_io, 'config', Configuration(**layers))
+    app = RelayApp.from_cmdline([])
+    assert app.output == DESTINATION
+    relay = RelayThread(address=('127.0.0.1', free_port()), zones=['cpu', 'gpu'], launcher='srun',
+                        capture=app.output is not None, output=app.output)
+    for launch in fleet_launches(relay):
+        assert handed(launch) and OUTPUT_ENV not in launch.env
+
+
+@mark.unit
+@mark.parametrize('argv, capture, expected', [
+    pytest.param(['--capture', '-o', '/scratch/opt/{group}'], True, '/scratch/opt/{group}', id='option-wins'),
+    pytest.param(['--capture', '--output', DESTINATION], True, DESTINATION, id='long-option'),
+    pytest.param(['--capture'], True, '/scratch/cfg/', id='capture-with-configuration'),
+    pytest.param([], False, '/scratch/cfg/', id='configuration-alone'),
+])
+def test_relay_output_option(monkeypatch, argv: List[str], capture: bool, expected: str) -> None:
+    """`--capture -o` names the relay's destination in place of `task.output`, which is then not read (here
+    it holds two forms at once, which reading would refuse); without the option the configuration gives it."""
+    from hypershell.core import io as output_io
+    layers = {'default': {'task': {'output': '<none>'}}, 'env': {'task': {'output': '/scratch/cfg/'}}}
+    if '-o' in argv or '--output' in argv:
+        layers['env'] = {'task': {'output': '/scratch/cfg/', 'output_env': 'CAMPAIGN_OUTPUT'}}
+    monkeypatch.setattr(output_io, 'config', Configuration(**layers))
+    app = RelayApp.from_cmdline(argv)
+    assert app.capture is capture
+    assert app.output == expected
+
+
+@mark.integration
+@mark.parametrize('argv, message', [
+    pytest.param(['-o', 'file:///scratch/out/'], 'Cannot specify -o/--output without --capture', id='no-capture'),
+    pytest.param(['--capture', '-o', 'relative/out'], 'Bad -o/--output destination', id='bad-destination'),
+    pytest.param(['--capture', '-o', ''], 'Expected a destination for -o/--output', id='empty'),
+])
+def test_relay_refuses_a_bad_output_option(temp_site: Path, argv: List[str], message: str) -> None:
+    """A relay's `-o` without `--capture`, or a destination it gives that cannot be used, is a usage error that
+    names the option, before the relay starts (whatever `task.output` holds, which is not read)."""
+    env = {**os.environ, 'HYPERSHELL_RELAY_UPSTREAM_AUTH': 'x' * 32, OUTPUT_ENV: 'ftp://never-read/',
+           'HYPERSHELL_RELAY_DATABASE': str(Path(temp_site) / 'relay.db')}
+    proc = subprocess.run(['hs', 'relay', '-H', 'localhost', '-p', str(free_port()), '--port', str(free_port()),
+                           *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60, text=True)
+    assert proc.returncode == exit_status.bad_argument, proc.stderr
+    assert message in proc.stderr
+    assert 'task.output' not in proc.stderr and 'Traceback' not in proc.stderr
+
+
+@mark.integration
+@mark.parametrize('value', ['ftp://nowhere/', 'relative/out'])
+def test_relay_refuses_a_bad_destination(temp_site: Path, value: str) -> None:
+    """A destination the site clients could not use stops the relay before it starts (exit status 3)."""
+    env = {**os.environ, 'HYPERSHELL_RELAY_UPSTREAM_AUTH': 'x' * 32, OUTPUT_ENV: value,
+           'HYPERSHELL_RELAY_DATABASE': str(Path(temp_site) / 'relay.db')}
+    proc = subprocess.run(['hs', 'relay', '-H', 'localhost', '-p', str(free_port()), '--port', str(free_port())],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60, text=True)
+    assert proc.returncode == exit_status.bad_config, proc.stderr
+    assert 'Bad task.output destination (from: HYPERSHELL_TASK_OUTPUT)' in proc.stderr
+    assert 'Traceback' not in proc.stderr

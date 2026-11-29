@@ -132,4 +132,13 @@ Description
    ``cores:none``, ``memory:none`` and ``timeout:none`` are refused, where they cleared the option's
    value for that task, and so is a field with no value; a bare ``cores`` was stored as empty.
 
+.. versionchanged:: 2.10.0
+   ``-o``/``--output`` given with ``--capture`` names the destination for captured files (see
+   :ref:`Captured Output <config_captured_output>`), in place of ``task.output``; before, the two
+   options were refused together. Without ``--capture``, ``-o`` is still the merged output stream,
+   and ``-e`` with ``--capture`` is still refused. A destination set by ``task.output`` turns capture
+   on without ``--capture``, unless ``-o`` or ``-e`` is given without it. In every mode, including ``--ssh``, ``--mpi``,
+   ``--launcher`` and ``--autoscaling``, launched *clients* are given ``--capture -o`` and the
+   destination on their command line.
+
 .. include:: ../_include/cluster_help.rst

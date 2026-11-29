@@ -839,7 +839,7 @@ every command that shows output opens the locator through `core.io`. First of th
 *Target: 2.10.0 · Horizon: the first 2.10.0 alphas · Depends on: — · Refs: `feature/turso` P5
 (`core/s3.py`); `client-io-hygiene`; `docs-and-runtime-surfacing` R2; prerequisite for
 `run-srun-semantics`*
-**Seed:** [`issues/task-output-storage.md`](issues/task-output-storage.md) · *status: shaped*
+**Seed:** [`issues/task-output-storage.md`](issues/task-output-storage.md) · *status: adopted:task-output-storage*
 
 ## Millions of small outputs should land in a few large archives
 

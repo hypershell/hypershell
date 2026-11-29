@@ -133,6 +133,8 @@ default = Namespace({
         'memory': 0,         # Default memory in bytes allocated per task (default is unconstrained)
         'timeout': 0,        # Default task-level walltime limit (default is unconstrained)
         'signalwait': 10,    # Wait time in seconds between signal escalation (INT, TERM, KILL)
+        'output': PARAM_UNSET,  # Destination URL template for captured output (unset: the local spool)
+        'spool_keep': PARAM_UNSET,  # Pushed spool files each client keeps (unset: keep every one)
     },
 
     'submit': {

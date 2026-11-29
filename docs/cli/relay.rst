@@ -42,6 +42,8 @@ Description
    ``--remote-exe`` (:pr:`121`): site clients are launched as the relay's own ``hs``, not the legacy
    ``hyper-shell``.
 
+.. versionadded:: 2.10.0
+   ``--capture`` and ``-o``/``--output`` (see :ref:`captured output at a site <cli_relay_output>`).
 
 .. _cli_relay_topology:
 
@@ -123,6 +125,46 @@ Every launch names its zone, whether or not a topology is published: ``{zone}`` 
 its arguments is replaced by the zone's name (``default`` for the default zone), and the launched
 process has it in ``HYPERSHELL_ZONE``.
 
+.. _cli_relay_output:
+
+Captured output at a site
+-------------------------
+
+.. versionadded:: 2.10.0
+
+Describe a relay's captured output in its configuration, as the rest of a relay deployment is:
+set ``task.output`` where the relay reads its configuration (its file, or ``HYPERSHELL_TASK_OUTPUT``
+in its environment), and every site *client*, of every zone, captures each task's output and stores
+it there, with no option needed. Each site *client* is launched with ``--capture -o`` and the
+destination on its command line, so it never needs a ``task.output`` of its own. Each task's files
+are spooled on the node that ran it and stored at the destination when it ends, and the row upstream
+records the stored location, so ``hs info --stdout`` / ``--stderr`` on the upstream side reads it
+from there. Use a destination both sides reach: an ``s3://`` location (see
+:ref:`object storage <config_captured_output_s3>`), or a filesystem path mounted at both.
+
+.. code-block:: toml
+
+    [task]
+    output = "s3://my-bucket/campaign/{group}/"
+    spool_keep = 0
+
+The ``[task]`` table reaches the site *clients* with the rest of the relay's configuration (only the
+``[relay]`` table is kept from them), so ``task.spool_keep`` there sets how much of the spool each
+site *client* keeps (:ref:`spool retention <config_captured_output_retention>`). The credentials for
+an ``s3://`` destination come from the standard AWS configuration and must reach the site *clients*
+too, through the environment the launcher passes on or the nodes' own AWS configuration. A
+destination that does not begin with a known scheme or ``/`` stops the relay before it starts
+(exit status 3). Without ``task.output``, site *clients* capture nothing, as before.
+
+For a one-off run, ``--capture`` turns capture on from the command line (into each site *client*'s
+own spool, without a destination), and ``--capture -o DEST`` names the destination in place of
+``task.output``, which is then not read. A relay has no merged output stream, so ``-o`` without
+``--capture`` is refused, as is a destination given by ``-o`` that cannot be used (exit status 2).
+
+.. versionchanged:: 2.10.0
+   ``--capture`` and ``-o``/``--output``. Site *clients* are handed the destination as
+   ``--capture -o`` on their command line, not in their environment.
+
 What a relay does not do
 ------------------------
 
@@ -132,9 +174,16 @@ keeps it running when that hop fails. It is not meant for, and does not provide:
 - **More throughput.** A relay adds a hop. Tasks run no faster at its site than they would on
   *clients* connected straight to the upstream *server*; it holds at most about two rounds of work
   per site *client*, so it never takes more than its site can run soon.
-- **Cancellation or output retrieval across sites.** ``hs update`` on the upstream *server* does not
-  reach a task the relay already holds, and ``hs info --stdout`` / ``--stderr`` reads captured output
-  from the host that ran the task, which upstream may have no route to.
+- **Cancellation across sites.** ``hs update`` on the upstream *server* does not reach a task the
+  relay already holds.
+- **Output on the site's own disks, read upstream.** Without a destination, a relay's site
+  *clients* do not capture output, and a path on a site node is not one upstream can read. Set
+  ``task.output`` to a location both sides reach (see :ref:`Captured output at a site
+  <cli_relay_output>`).
+
+.. versionchanged:: 2.10.0
+   Captured output at a site is reachable upstream through a configured ``task.output``
+   destination.
 
 A task cut for the relay upstream but not yet confirmed when the relay dies (or when its connection
 drops) stays assigned upstream with no *client*; this window exists for every *client*, and is larger

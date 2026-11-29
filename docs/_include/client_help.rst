@@ -91,6 +91,10 @@ Options
 ``-o``, ``--output`` *PATH*
     File path for task outputs (default: <stdout>).
 
+    With ``--capture``, *PATH* is instead the destination for each task's captured files, in place
+    of ``task.output``: a ``file://`` or ``s3://`` URL template, or an absolute directory (see
+    `Captured Output`). A destination that cannot be used stops the client before it connects.
+
 ``-e``, ``--errors`` *PATH*
     File path for task errors (default: <stderr>).
 
@@ -102,10 +106,14 @@ Options
     tasks need to manage their own output, you can specify a redirect as part of a ``--template``,
     or use ``--capture`` to capture these as ``.out`` and ``.err`` files.
 
-    These are stored local to the `client` under `<site>/lib/task/<uuid>.[out,err]`.
-    Task outputs can be automatically retrieved via SFTP, see `hs info`.
+    These are spooled local to the `client` under `<site>/lib/task/`, sharded by task id, and
+    stored at a destination when one is given (``-o``, else ``task.output``). Task outputs are read
+    back from where the task records them, see `hs info`.
 
-    Mutually exclusive with both ``--output`` and ``--errors``.
+    A destination set by ``task.output`` turns capture on without this option, unless ``-o`` or
+    ``-e`` is given without it (the merged output streams).
+
+    Mutually exclusive with ``--errors``.
 
 ``-T``, ``--timeout`` *SEC*
     Timeout in seconds for client. Automatically shutdown if no tasks received (default: never).

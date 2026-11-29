@@ -41,10 +41,10 @@ from cmdkit.app import exit_status
 # Internal libs
 from tests import create_taskfile_echo
 from hypershell import client as client_module
-from hypershell.client import DEFAULT_AUTH, task_env
+from hypershell.client import DEFAULT_AUTH, ClientApp, task_env
 from hypershell.core.config import is_key_variable
 from hypershell.cluster.launch import AUTH_ENV, OMPI_ENV_LIST, ZONE_ENV, ClientLaunch, client_launch
-from hypershell.cluster.remote import AutoScaler, AutoScalingCluster
+from hypershell.cluster.remote import AutoScaler, AutoScalingCluster, RemoteCluster
 from hypershell.cluster.ssh import SSHCluster, DEFAULT_REMOTE_EXE
 from hypershell.data.model import Task
 
@@ -481,13 +481,16 @@ def previous_argv(remote_exe: str, address: tuple, launcher: List[str], launcher
                   task_signalwait: int, no_confirm: bool = False, capture: bool = False, monitor: bool = False,
                   client_cores: int = None, client_memory: int = None, client_timeout: int = None,
                   task_timeout: int = None, ratelimit: int = None, tls_enabled: bool = True,
-                  zone: str = None) -> List[str]:
-    """The launcher-mode client command line as the launchers built it inline, with no key option."""
+                  zone: str = None, output: str = None) -> List[str]:
+    """The launcher-mode client command line as the launchers built it inline, with no key option
+    (and the output destination after `--capture`)."""
     client_args = []
     if no_confirm:
         client_args.append('--no-confirm')
     if capture:
         client_args.append('--capture')
+        if output:
+            client_args.extend(['-o', output])
     if monitor:
         client_args.append('--monitor')
     if client_cores is not None:
@@ -516,11 +519,16 @@ LAUNCH_BASE: Final[Dict[str, Any]] = {
     'delay_start': -1.5, 'task_signalwait': 10,
 }
 
+OUTPUT_TEMPLATE: Final[str] = "file:///scratch/run/{group}/it's here/"
+"""An output destination template with braces, a space and a quote, as a launch hands it over."""
+
 LAUNCH_OPTIONS: Final[List] = [
     pytest.param({}, id='defaults'),
     pytest.param({'no_confirm': True, 'tls_enabled': False}, id='no-confirm-no-tls'),
+    pytest.param({'capture': True}, id='capture'),
     pytest.param({'capture': True, 'monitor': True, 'client_cores': 8, 'client_memory': 1024,
-                  'client_timeout': 60, 'task_timeout': 30, 'ratelimit': 5, 'zone': 'blue'}, id='every-option'),
+                  'client_timeout': 60, 'task_timeout': 30, 'ratelimit': 0.5, 'zone': 'blue',
+                  'output': OUTPUT_TEMPLATE}, id='every-option'),
 ]
 
 
@@ -627,7 +635,8 @@ def test_autoscaling_mode_logs_never_hold_key(stand_ins: StandIns, temp_site: Pa
 @mark.parametrize('options', [
     pytest.param({}, id='defaults'),
     pytest.param({'no_confirm': True, 'capture': True, 'monitor': True, 'client_cores': 8, 'client_memory': 1024,
-                  'client_timeout': 60, 'task_timeout': 30, 'ratelimit': 5, 'zone': 'blue'}, id='every-option'),
+                  'client_timeout': 60, 'task_timeout': 30, 'ratelimit': 5, 'zone': 'blue',
+                  'output': OUTPUT_TEMPLATE}, id='every-option'),
 ])
 def test_autoscaling_mode_keeps_every_client_option(options: Dict[str, Any]) -> None:
     """The autoscaler's one launch carries the client options it built inline, and no key."""
@@ -947,7 +956,8 @@ def test_ssh_launch_reads_key_under_any_login_shell(tmp_path: Path, shell: str) 
 @mark.parametrize('options', [
     pytest.param({}, id='defaults'),
     pytest.param({'no_confirm': True, 'capture': True, 'monitor': True, 'client_cores': 8, 'client_memory': 1024,
-                  'client_timeout': 60, 'task_timeout': 30, 'ratelimit': 5, 'zone': 'blue'}, id='every-option'),
+                  'client_timeout': 60, 'task_timeout': 30, 'ratelimit': 5, 'zone': 'blue',
+                  'output': OUTPUT_TEMPLATE}, id='every-option'),
 ])
 def test_ssh_mode_launches_each_host_with_every_client_option(options: Dict[str, Any]) -> None:
     """The SSH cluster builds one launch per host with the client options it built inline, and no key."""
@@ -967,33 +977,13 @@ def test_ssh_mode_launches_each_host_with_every_client_option(options: Dict[str,
     assert len({launch.stdin for launch in cluster.launches}) == 1
 
 
-CONTRACT_TAG: Final[str] = '2.9.0a4'
-"""The release whose client options a 2.9 launch keeps to: its option floor.
-
-The launch emits only options a 2.9.0a4 client accepts, as it always has. The oldest client that can
-connect is 2.9.0a10: an earlier one speaks the queue's earlier, pickle framing and is refused at its
-first request, so a launch that starts the tag's client ends with that refusal (see
-`test_old_peer_client_refused_under_new_launcher`)."""
-
-# Every `hs client` option the 2.9.0a4 client accepts, and whether it takes a value. Written from
-# `git show 2.9.0a4:src/hypershell/client.py`; the launch may emit nothing outside this set (the option
-# floor), though only a client of 2.9.0a10 or later can connect.
-CONTRACT_CLIENT_OPTIONS: Final[Dict[str, bool]] = {
-    '-N': True, '--num-threads': True, '--num-tasks': True, '-H': True, '--host': True,
-    '-p': True, '--port': True, '-k': True, '--auth': True, '-t': True, '--template': True,
-    '-b': True, '--bundlesize': True, '-w': True, '--bundlewait': True, '-d': True, '--delay-start': True,
-    '--zone': True, '-T': True, '--timeout': True, '-W': True, '--task-timeout': True,
-    # A whole `-R` rate is launched as an integer word, which a 2.9.0a4 client reads; a fractional rate
-    # is launched as a plain decimal and needs a client of this release (a sanctioned exception).
-    '-R': True, '--ratelimit': True, '-S': True, '--signalwait': True, '--no-confirm': False,
-    '-o': True, '--output': True, '-e': True, '--errors': True, '--capture': False, '--monitor': False,
-    '-C': True, '--client-cores': True, '-M': True, '--client-memory': True, '--no-tls': False,
-    '--tls-key': True, '--tls-cert': True, '--tls-ca': True,
-    '--available-cores': False, '--available-ssh-groups': False,
-}
+OLD_PEER_TAG: Final[str] = '2.9.0a4'
+"""A release whose client speaks the queue's earlier, pickle framing, so a server of this release refuses
+it at its first request (the oldest client that can connect is 2.9.0a10). Its command line takes every
+option these runs give it."""
 
 REPO: Final[Path] = Path(__file__).resolve().parent.parent
-"""This tree's repository, for reading the contract tag."""
+"""This tree's repository, for reading the old peer's tag."""
 
 
 def emitted_client_options(launch: ClientLaunch, remote_exe: str, ssh_host: Optional[str]) -> List[str]:
@@ -1006,24 +996,40 @@ def emitted_client_options(launch: ClientLaunch, remote_exe: str, ssh_host: Opti
     return command[2:]
 
 
+def client_option_strings() -> Dict[str, bool]:
+    """Every option string this release's `hs client` parser accepts, and whether it takes a value."""
+    return {string: action.nargs != 0
+            for string, action in ClientApp.interface._option_string_actions.items()}  # noqa: argparse internals
+
+
 @mark.parametrize('ssh_host, expose_zone', [pytest.param(None, False, id='launcher'),
                                              pytest.param(None, True, id='launcher-zone'),
                                              pytest.param('node-7', False, id='ssh')])
 @mark.parametrize('options', LAUNCH_OPTIONS)
-def test_launch_contract_uses_only_known_client_options(options: Dict[str, Any], ssh_host: Optional[str],
-                                                        expose_zone: bool) -> None:
-    """Every option a launch passes to the client, in every mode, is one a 2.9.0a4 client accepts."""
+def test_launch_contract_accepted_by_this_client(options: Dict[str, Any], ssh_host: Optional[str],
+                                                 expose_zone: bool) -> None:
+    """Every option a launch passes to the client, in every mode, is one this release's `hs client` accepts,
+    spelled in full, and the client reads back each value and combination as it was given."""
     params = {**LAUNCH_BASE, **options}
     remote_exe, address = params.pop('remote_exe'), params.pop('address')
     launch = client_launch(remote_exe, address, 'k' * 32, ssh_host=ssh_host, expose_zone=expose_zone, **params)
-    words = iter(emitted_client_options(launch, remote_exe, ssh_host))
-    emitted = []
+    emitted = emitted_client_options(launch, remote_exe, ssh_host)
+    accepted = client_option_strings()
+    words = iter(emitted)
     for word in words:
-        assert word in CONTRACT_CLIENT_OPTIONS, f'{word} is not a {CONTRACT_TAG} client option'
-        emitted.append(word)
-        if CONTRACT_CLIENT_OPTIONS[word]:
+        assert word in accepted, f'{word} is not an option of this release\'s hs client'
+        if accepted[word]:
             next(words)
     assert not set(emitted) & KEY_OPTIONS
+    app = ClientApp.from_cmdline(emitted)
+    app.check_args()  # The combination is accepted too (with --capture, -o names a destination)
+    assert (app.host, app.port, app.num_threads, app.template) == (*address, params['num_threads'], params['template'])
+    assert (app.capture, app.monitor, app.zone) == (params.get('capture', False), params.get('monitor', False),
+                                                    params.get('zone'))
+    assert app.output == (params.get('output') if params.get('capture') else None)
+    assert app.output_stream is sys.stdout
+    if params.get('ratelimit') is not None:
+        assert app.ratelimit == params['ratelimit']
     assert AUTH_ENV == 'HYPERSHELL_SERVER_AUTH'
 
 
@@ -1035,20 +1041,10 @@ def git_output(*args: str) -> Optional[bytes]:
         return None
 
 
-def require_contract_tag() -> None:
-    """Skip unless the contract tag resolves in this repository (shallow clones lack it)."""
-    if git_output('rev-parse', '--verify', '--quiet', f'{CONTRACT_TAG}^{{commit}}') is None:
-        pytest.skip(f'tag {CONTRACT_TAG} is not available')
-
-
-def test_launch_contract_matches_tagged_client() -> None:
-    """The frozen option set is exactly what the tagged client's command line accepts."""
-    require_contract_tag()
-    source = git_output('show', f'{CONTRACT_TAG}:src/hypershell/client.py').decode()
-    accepted = set()
-    for call in re.findall(r"interface\.add_argument\(([^\n]*)\)", source):
-        accepted.update(re.findall(r"'(-[^']*)'", call))
-    assert accepted == set(CONTRACT_CLIENT_OPTIONS)
+def require_old_peer_tag() -> None:
+    """Skip unless the old peer's tag resolves in this repository (shallow clones lack it)."""
+    if git_output('rev-parse', '--verify', '--quiet', f'{OLD_PEER_TAG}^{{commit}}') is None:
+        pytest.skip(f'tag {OLD_PEER_TAG} is not available')
 
 
 # The remote executable for a client from another release: runs that tree's `hypershell.main`.
@@ -1075,19 +1071,19 @@ print(hypershell.__file__)
 
 @pytest.fixture
 def old_client(stand_ins: StandIns, tmp_path: Path) -> StandIns:
-    """The stand-ins, with the remote executable running the contract tag's client."""
-    require_contract_tag()
-    archive = git_output('archive', '--format=tar', CONTRACT_TAG, 'src')
-    assert archive is not None, f'git archive {CONTRACT_TAG} failed'
-    tree = tmp_path / CONTRACT_TAG
+    """The stand-ins, with the remote executable running the old peer tag's client."""
+    require_old_peer_tag()
+    archive = git_output('archive', '--format=tar', OLD_PEER_TAG, 'src')
+    assert archive is not None, f'git archive {OLD_PEER_TAG} failed'
+    tree = tmp_path / OLD_PEER_TAG
     with tarfile.open(fileobj=BytesIO(archive)) as stream:
         stream.extractall(tree, filter='data')
     src = tree / 'src'
     probe = run_in_session([sys.executable, '-c', OLD_CLIENT_IMPORT, str(src)], run_env(stand_ins), tmp_path,
                            timeout=60, name='old-import')
     if probe.status != 0 or not probe.stdout.strip().startswith(str(src)):
-        pytest.skip(f'{CONTRACT_TAG} does not import under this interpreter: {probe.stderr[-400:]}')
-    remote_exe = write_program(stand_ins.bin / f'hs-client-{CONTRACT_TAG}', OLD_CLIENT_BODY.format(src=str(src)),
+        pytest.skip(f'{OLD_PEER_TAG} does not import under this interpreter: {probe.stderr[-400:]}')
+    remote_exe = write_program(stand_ins.bin / f'hs-client-{OLD_PEER_TAG}', OLD_CLIENT_BODY.format(src=str(src)),
                                stand_ins.records)
     return replace(stand_ins, remote_exe=remote_exe)
 
@@ -1096,7 +1092,7 @@ def assert_old_client_ran(records: List[Dict[str, Any]], old: StandIns) -> None:
     """Every client that ran imported the tagged tree."""
     clients = [record for record in records if record['role'] == 'client']
     assert clients
-    src = str(old.remote_exe.parent.parent / CONTRACT_TAG / 'src')
+    src = str(old.remote_exe.parent.parent / OLD_PEER_TAG / 'src')
     for record in clients:
         assert record['module'].startswith(src), f'client imported {record["module"]}'
 
@@ -1649,3 +1645,70 @@ def test_launched_client_without_environment_names_cause_under_tls(stand_ins: St
     named = 'the launcher most likely did not pass the environment to the client' in run.stderr
     assert named == hint, run.stderr[-4000:]
     assert ('neither its key nor the TLS settings' in run.stderr) == hint
+
+
+OUTPUT_VARIABLE: Final[str] = 'HYPERSHELL_TASK_OUTPUT'
+"""The variable form of `task.output`, which a launch never sets or exports."""
+
+
+@mark.parametrize('ssh_host, expose_zone', [pytest.param(None, False, id='launcher'),
+                                             pytest.param(None, True, id='launcher-zone'),
+                                             pytest.param('node-7', False, id='ssh')])
+@mark.parametrize('capture', [pytest.param(True, id='capture'), pytest.param(False, id='no-capture')])
+def test_output_handover_as_options(ssh_host: Optional[str], expose_zone: bool, capture: bool,
+                                    monkeypatch: MonkeyPatch) -> None:
+    """A capturing launch hands its destination over as `--capture -o DEST`, one word however it is quoted, in
+    every mode; a launch that does not capture hands nothing over. Never by environment."""
+    monkeypatch.delenv(OMPI_ENV_LIST, raising=False)
+    params = {**LAUNCH_BASE, 'launcher': ['ssh'] if ssh_host else ['mpirun'], 'launcher_args': [], 'capture': capture}
+    remote_exe, address = params.pop('remote_exe'), params.pop('address')
+    launch = client_launch(remote_exe, address, 'k' * 32, ssh_host=ssh_host, expose_zone=expose_zone,
+                           ssh_exports={'HYPERSHELL_SITE': '/site'} if ssh_host else None,
+                           output=OUTPUT_TEMPLATE, **params)
+    emitted = emitted_client_options(launch, remote_exe, ssh_host)
+    if capture:
+        at = emitted.index('--capture')
+        assert emitted[at:at + 3] == ['--capture', '-o', OUTPUT_TEMPLATE]
+    else:
+        assert '--capture' not in emitted and '-o' not in emitted and OUTPUT_TEMPLATE not in emitted
+    assert OUTPUT_VARIABLE not in launch.env
+    assert not any(word.startswith(f'{OUTPUT_VARIABLE}=') for word in launch.argv)
+    if ssh_host is None:
+        assert launch.env[OMPI_ENV_LIST] == AUTH_ENV  # Open MPI forwards the key alone
+
+
+def test_output_handover_beside_mpirun_x(monkeypatch: MonkeyPatch) -> None:
+    """Beside a user's `-x`, the launch forwards only the key by name; the destination is in the client's words."""
+    monkeypatch.delenv(OMPI_ENV_LIST, raising=False)
+    launch = client_launch('hs', ('localhost', 50001), 'k' * 32, launcher=['mpirun', '-x', 'LD_LIBRARY_PATH'],
+                           num_threads=1, bundlesize=1, bundlewait=5, template='{}', delay_start=0,
+                           task_signalwait=10, capture=True, output=OUTPUT_TEMPLATE)
+    assert OMPI_ENV_LIST not in launch.env
+    assert launch.argv[:launch.argv.index('hs')] == ['mpirun', '-x', 'LD_LIBRARY_PATH', '-x', AUTH_ENV]
+    at = launch.argv.index('--capture')
+    assert launch.argv[at:at + 3] == ['--capture', '-o', OUTPUT_TEMPLATE]
+
+
+def test_output_handover_by_every_cluster_only_when_capturing() -> None:
+    """Every launching cluster hands its destination over with `--capture`, and only then (not for `--monitor`
+    alone, whose `-o` would be the merged output stream)."""
+    port = int(os.environ['HYPERSHELL_SERVER_PORT'])
+    base = dict(bind=(LOOPBACK, port), tls=None, output=OUTPUT_TEMPLATE)
+
+    def handed(argv: List[str]) -> bool:
+        return any(argv[i:i + 3] == ['--capture', '-o', OUTPUT_TEMPLATE] for i in range(len(argv)))
+
+    for switches, expected in [({}, False), ({'capture': True}, True), ({'monitor': True}, False),
+                               ({'capture': True, 'monitor': True}, True)]:
+        remote = RemoteCluster(launcher='srun', in_memory=True, **base, **switches)
+        assert handed(remote.launch.argv) is expected
+        assert OUTPUT_VARIABLE not in remote.launch.env
+        scaling = AutoScalingCluster(launcher='srun', **base, **switches)
+        assert handed(scaling.launch.argv) is expected
+        assert scaling.autoscaler.machine.launch is scaling.launch
+        ssh = SSHCluster(nodelist=SSH_HOSTS, **base, **switches)
+        for host, launch in zip(SSH_HOSTS, ssh.launches):
+            assert handed(split_ssh_launch(launch.argv, host)[3]) is expected
+    for cluster in (RemoteCluster(launcher='srun', in_memory=True, capture=True, bind=(LOOPBACK, port), tls=None),
+                    AutoScalingCluster(launcher='srun', capture=True, bind=(LOOPBACK, port), tls=None)):
+        assert '--capture' in cluster.launch.argv and '-o' not in cluster.launch.argv

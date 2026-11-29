@@ -115,7 +115,9 @@ def site_cluster(address: Tuple[str, int],
                  max_size: Optional[int] = None,
                  view: Optional[TopologyView] = None,
                  advertise: Optional[str] = None,
-                 remote_exe: str = DEFAULT_REMOTE_EXE) -> AutoScalingCluster:
+                 remote_exe: str = DEFAULT_REMOTE_EXE,
+                 capture: bool = False,
+                 output: Optional[str] = None) -> AutoScalingCluster:
     """The relay's site cluster: a forever server on the relay database and its first zone's site clients.
 
     Without a topology the fleet is fixed: `init_size` clients at start and never fewer than
@@ -127,7 +129,8 @@ def site_cluster(address: Tuple[str, int],
     name when it is 0.0.0.0, so the relay must be reachable there from wherever they run. The address
     is passed on as given, never resolved or checked. They serve `zone` (None is the default zone), which is
     named to the launcher as `{zone}` and `HYPERSHELL_ZONE` (see `zone_launch`). The site server
-    evicts a site client silent for `evict_after` seconds.
+    evicts a site client silent for `evict_after` seconds. With `capture`, site clients capture each
+    task's output, and with `output` they are handed that destination (see `zone_launch`).
 
     The site server's confirmations are not strict: a site client confirms a bundle before it runs
     it, but the confirmation and the results reach the site server on separate threads, so a result
@@ -151,7 +154,7 @@ def site_cluster(address: Tuple[str, int],
     cluster.launch = zone_launch(cluster, zone, launcher=launcher, launcher_args=launcher_args,
                                  num_threads=num_threads, bundlesize=bundlesize, bundlewait=bundlewait,
                                  template=template, client_timeout=client_timeout, tls=tls,
-                                 remote_exe=remote_exe)
+                                 remote_exe=remote_exe, capture=capture, output=output)
     cluster.autoscaler.machine = site_scaler(cluster.autoscaler.machine, cluster.launch, view)
     return cluster
 
@@ -171,7 +174,9 @@ def zone_launch(cluster: AutoScalingCluster,
                 template: str = '{}',
                 client_timeout: Optional[int] = None,
                 tls: Optional[TLSConfig] = None,
-                remote_exe: str = DEFAULT_REMOTE_EXE) -> ClientLaunch:
+                remote_exe: str = DEFAULT_REMOTE_EXE,
+                capture: bool = False,
+                output: Optional[str] = None) -> ClientLaunch:
     """The invocation of a site client of `cluster` serving `zone`, built as the cluster builds its own.
 
     The site key and the address the clients dial (`cluster.advertised`) are the cluster's, so every
@@ -179,6 +184,9 @@ def zone_launch(cluster: AutoScalingCluster,
     `remote_exe` among them, must be the one `site_cluster` was given (with `launcher` and
     `launcher_args` the zone's own, if it has any),
     so a client of this zone differs from one of the cluster's only in the zone it serves.
+
+    With `capture`, the clients capture each task's output (``--capture``), and `output`, the relay's
+    output destination, reaches them as ``-o`` beside it (see `client_launch`).
     """
     queue = cluster.server.queue.config
     args = [arg for group in (launcher_args or []) for arg in shlex.split(group)]
@@ -187,7 +195,7 @@ def zone_launch(cluster: AutoScalingCluster,
                          num_threads=num_threads, bundlesize=bundlesize, bundlewait=bundlewait,
                          template=template, delay_start=DEFAULT_DELAY, task_signalwait=DEFAULT_SIGNALWAIT,
                          client_timeout=client_timeout, tls_enabled=tls is not None, zone=zone,
-                         expose_zone=True)
+                         expose_zone=True, capture=capture, output=output if capture else None)
 
 
 def zone_fleet(launch: ClientLaunch, zone: Optional[str], size: int = 1,

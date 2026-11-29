@@ -61,7 +61,6 @@ from cmdkit.config import Namespace, Configuration, ConfigurationError
 from hypershell.data.model import (Task, serialize_tasks, deserialize_tasks, zone_name,
                                    TASK_TEMPLATE_ERROR, TASK_RESOURCE_ERROR)
 from hypershell.core.heartbeat import Heartbeat, ClientState
-from hypershell.core.platform import default_path
 from hypershell.core.config import (default, config, load_task_env, SSH_GROUPS, resolve_auth, refuse_key_option,
                                     AUTH_ENV, is_key_variable, config_seconds, blame, client_host)
 from hypershell.core.config_schema import Kind, read_value
@@ -73,6 +72,7 @@ from hypershell.core.thread import Thread, join_waking
 from hypershell.core.signal import check_signal, SIGNAL_MAP, SIGUSR1, SIGUSR2, SIGINT
 from hypershell.core.logging import HOSTNAME, INSTANCE, Logger
 from hypershell.core.template import Template, DEFAULT_TEMPLATE
+from hypershell.core import io as output_io
 from hypershell.core.tls import TLSConfig, from_namespace as tls_from_namespace
 from hypershell.core.queue import (QueueClient, QueueConfig, QueueVersionError, PROTOCOL,
                                    DEFAULT_REMOTE_TIMEOUT, DEFAULT_LOCAL_TIMEOUT)
@@ -410,17 +410,19 @@ class ClientCollector(StateMachine):
     bundlewait: int
     previous_send: datetime
     inflight: Optional[TaskCount]
+    keeper: Optional[output_io.SpoolKeeper]
 
     state = CollectorState.START
     states = CollectorState
 
     def __init__(self: ClientCollector, queue: QueueClient, local: Queue[Optional[Task]],
                  bundlesize: int = DEFAULT_BUNDLESIZE, bundlewait: int = DEFAULT_BUNDLEWAIT,
-                 inflight: Optional[TaskCount] = None) -> None:
+                 inflight: Optional[TaskCount] = None, keeper: Optional[output_io.SpoolKeeper] = None) -> None:
         """Collect tasks from local queue of finished tasks and push them to the server.
 
         With `inflight`, each task taken is removed from it, and a partial bundle is returned at once
-        when it reaches zero (nothing left running or waiting to start).
+        when it reaches zero (nothing left running or waiting to start). With `keeper`, the tasks of
+        each bundle handed to the server are reported to it, so it may remove their spool files.
         """
         self.tasks = []
         self.bundle = None
@@ -429,6 +431,7 @@ class ClientCollector(StateMachine):
         self.bundlesize = bundlesize
         self.bundlewait = bundlewait
         self.inflight = inflight
+        self.keeper = keeper
 
     @functools.cached_property
     def actions(self: ClientCollector) -> Dict[CollectorState, Callable[[], CollectorState]]:
@@ -489,6 +492,8 @@ class ClientCollector(StateMachine):
             if self.bundle:
                 self.queue.completed.put(self.bundle, timeout=DEFAULT_REMOTE_TIMEOUT)
                 log.trace(f'Bundle returned ({len(self.tasks)} tasks)')
+                if self.keeper is not None:
+                    self.keeper.recorded(task.id for task in self.tasks)
                 self.tasks.clear()
                 self.bundle = None
                 self.previous_send = datetime.now()
@@ -515,11 +520,11 @@ class ClientCollectorThread(Thread):
 
     def __init__(self: ClientCollectorThread, queue: QueueClient, local: Queue[Optional[bytes]],
                  bundlesize: int = DEFAULT_BUNDLESIZE, bundlewait: int = DEFAULT_BUNDLEWAIT,
-                 inflight: Optional[TaskCount] = None) -> None:
+                 inflight: Optional[TaskCount] = None, keeper: Optional[output_io.SpoolKeeper] = None) -> None:
         """Initialize machine."""
         super().__init__(name='hypershell-client-collector')
         self.machine = ClientCollector(queue=queue, local=local, bundlesize=bundlesize, bundlewait=bundlewait,
-                                       inflight=inflight)
+                                       inflight=inflight, keeper=keeper)
 
     def run_with_exceptions(self: ClientCollectorThread) -> None:
         """Run machine."""
@@ -556,13 +561,18 @@ def inherited_task_env() -> Dict[str, str]:
     return env
 
 
-def task_env(task: Task, slot: int = 0, slot_count: int = 1) -> Dict[str, str]:
+def task_env(task: Task, slot: int = 0, slot_count: int = 1,
+             capture: bool = False, monitor: bool = False) -> Dict[str, str]:
     """
     Build environment dictionary for the given `task` and its executor `slot`.
 
     The task inherits the client's environment without the authentication key (see
     :func:`inherited_task_env`); the configured task environment (`config.export`) is
     applied over it, so a task is given the key only if that names it explicitly.
+
+    `TASK_OUTPATH` and `TASK_ERRPATH` name the task's sharded spool files when the client
+    captures (`capture`), and `TASK_CSVPATH` when it monitors (`monitor`); otherwise each names
+    the flat file directly under the spool root, as before 2.10, which the client never writes.
     """
     task_data = task.to_json()
     try:
@@ -576,14 +586,19 @@ def task_env(task: Task, slot: int = 0, slot_count: int = 1) -> Dict[str, str]:
         **Namespace.from_dict(task_data).to_env().flatten(prefix='TASK'),
         **tag_data,
         'TASK_CWD': config.task.cwd,
-        'TASK_OUTPATH': os.path.join(default_path.lib, 'task', f'{task.id}.out'),
-        'TASK_ERRPATH': os.path.join(default_path.lib, 'task', f'{task.id}.err'),
-        'TASK_CSVPATH': os.path.join(default_path.lib, 'task', f'{task.id}.csv'),
+        # The task's spool files, sharded by task id, when the client writes them; else the flat paths.
+        'TASK_OUTPATH': (output_io.spool_path if capture else output_io.flat_path)(task.id, 'out'),
+        'TASK_ERRPATH': (output_io.spool_path if capture else output_io.flat_path)(task.id, 'err'),
+        'TASK_CSVPATH': (output_io.spool_path if monitor else output_io.flat_path)(task.id, 'csv'),
         # Zero-based executor slot (0..N-1) and executor count on this client. A task infers a
         # non-colliding resource slice from these (e.g. taskset/OMP/CUDA_VISIBLE_DEVICES).
         'TASK_SLOT': str(slot),
         'TASK_SLOT_COUNT': str(slot_count),
     }
+
+
+# Captured files pushed to a destination when a task ends: task column and file extension.
+CAPTURED_FILES: Final[Tuple[Tuple[str, str], ...]] = (('outpath', 'out'), ('errpath', 'err'), ('csvpath', 'csv'))
 
 
 # Global CPU count and main memory tracking variables
@@ -732,6 +747,7 @@ class TaskState(State, Enum):
     PUT_LOCAL = 11
     FINAL = 12
     HALT = 13
+    PUT_OUTPUT = 14
 
 
 # Internal `exit_status` sentinels for tasks that never actually ran.
@@ -756,6 +772,9 @@ class TaskExecutor(StateMachine):
     redirect_monitor: IO | None
     monitor: bool
     capture: bool
+    destination_template: Optional[Template]
+    destination: Optional[str]
+    keeper: Optional[output_io.SpoolKeeper]
 
     received: datetime
     elapsed: timedelta
@@ -787,8 +806,15 @@ class TaskExecutor(StateMachine):
                  monitor: bool = False,
                  timeout: int = None,
                  signalwait: int = DEFAULT_SIGNALWAIT,
-                 ratelimit: float = None) -> None:
-        """Initialize task executor."""
+                 ratelimit: float = None,
+                 destination: Optional[str] = None,
+                 keeper: Optional[output_io.SpoolKeeper] = None) -> None:
+        """
+        Initialize task executor.
+
+        `destination` is the output destination template, if any; `keeper` is told of each spool
+        file stored elsewhere.
+        """
         self.id = id
         self.slot_count = slot_count
         self.template = Template(template, shell_env=inherited_task_env)
@@ -802,6 +828,9 @@ class TaskExecutor(StateMachine):
         self.timeout = timeout
         self.signalwait = signalwait
         self.ratelimit = ratelimit
+        self.destination_template = None if not destination else Template(destination, shell_env=inherited_task_env)
+        self.destination = None
+        self.keeper = keeper
 
     @property
     def slot(self: TaskExecutor) -> int:
@@ -821,6 +850,7 @@ class TaskExecutor(StateMachine):
             TaskState.STOP_TASK: self.stop_task,
             TaskState.TERM_TASK: self.term_task,
             TaskState.KILL_TASK: self.kill_task,
+            TaskState.PUT_OUTPUT: self.put_output,
             TaskState.WAIT_RATE: self.wait_ratelimit,
             TaskState.PUT_LOCAL: self.put_local,
             TaskState.FINAL: self.finalize,
@@ -843,6 +873,7 @@ class TaskExecutor(StateMachine):
 
     def create_task(self: TaskExecutor) -> TaskState:
         """Expand template and initialize task command-line."""
+        self.destination = None
         try:
             self.task.client_id = INSTANCE
             self.task.client_host = HOSTNAME
@@ -862,7 +893,30 @@ class TaskExecutor(StateMachine):
             self.task.exit_status = TASK_RESOURCE_ERROR
             return TaskState.PUT_LOCAL
         else:
+            self.destination = self.expand_destination()
             return TaskState.START_TASK
+
+    def expand_destination(self: TaskExecutor) -> Optional[str]:
+        """
+        The output destination for the current task, or None to leave its output in the spool.
+
+        The destination template expands against the task arguments, with the task's `id`,
+        `attempt`, `group`, `client_host`, `slot` and `slot_count` as named fields. A failed
+        expansion, or one that names no registered scheme, is logged and the output stays in the
+        spool: the command itself is fine, so the task still runs.
+        """
+        if self.destination_template is None:
+            return None
+        context = {'id': self.task.id, 'attempt': self.task.attempt, 'group': self.task.group,
+                   'client_host': self.task.client_host, 'slot': self.slot, 'slot_count': self.slot_count}
+        try:
+            if not (destination := self.destination_template.expand(self.task.args, context=context)):
+                raise ValueError('expanded to nothing')
+            return output_io.check_template(destination)
+        except Exception as error:
+            log.error(f'Output destination expansion failed for task ({self.task.id}): {error} '
+                      f'(output kept in the spool)')
+            return None
 
     def start_task(self: TaskExecutor) -> TaskState:
         """Start current task locally."""
@@ -879,15 +933,15 @@ class TaskExecutor(StateMachine):
             return TaskState.START_TASK
         self.task.start_time = datetime.now().astimezone()  # Possible TZ aware submit_time
         self.task.waited = int((self.task.start_time - self.task.submit_time.astimezone()).total_seconds())
-        env = task_env(self.task, self.slot, self.slot_count)
+        env = task_env(self.task, self.slot, self.slot_count, capture=self.capture, monitor=self.monitor)
         if self.capture:
             self.task.outpath = env['TASK_OUTPATH']
             self.task.errpath = env['TASK_ERRPATH']
-            self.redirect_output = open(env['TASK_OUTPATH'], mode='w')
-            self.redirect_errors = open(env['TASK_ERRPATH'], mode='w')
+            self.redirect_output = output_io.open_spool(env['TASK_OUTPATH'])
+            self.redirect_errors = output_io.open_spool(env['TASK_ERRPATH'])
         if self.monitor:
             self.task.csvpath = env['TASK_CSVPATH']
-            self.redirect_monitor = open(env['TASK_CSVPATH'], mode='w')
+            self.redirect_monitor = output_io.open_spool(env['TASK_CSVPATH'])
             print('time,cores,memory', file=self.redirect_monitor)
         self.stop_requested = None
         self.attempted_sigint = False
@@ -918,7 +972,7 @@ class TaskExecutor(StateMachine):
                 self.redirect_monitor.close()
                 clear_processes(self.process.pid)
             release_resources(self.task)
-            return TaskState.WAIT_RATE
+            return TaskState.PUT_OUTPUT if self.destination else TaskState.WAIT_RATE
         except TimeoutExpired:
             self.elapsed = datetime.now().astimezone() - self.task.start_time
             elapsed_nearest_second = timedelta(seconds=round(self.elapsed.total_seconds()))
@@ -1009,6 +1063,35 @@ class TaskExecutor(StateMachine):
         self.attempted_sigkill = True
         return TaskState.WAIT_TASK
 
+    def put_output(self: TaskExecutor) -> TaskState:
+        """
+        Push the task's spooled files to its destination and record where each one went.
+
+        Each file stored is replaced on the task by its locator. A file that fails to store is
+        logged and the task keeps its spool path, so the output is never lost; the exit status is
+        never changed, since the task itself ran. The spool file is left in place, and each one
+        stored elsewhere is reported to the spool keeper, if any.
+        """
+        stored = []
+        for column, ext in CAPTURED_FILES:
+            spool = getattr(self.task, column)
+            if not spool:
+                continue
+            try:
+                locator = output_io.put(spool, self.destination, f'{self.task.id}.{ext}')
+            except Exception as error:
+                cause = str(error).replace('\n', ' ')
+                log.error(f'Output push failed for task ({self.task.id}): {self.destination}: '
+                          f'{error.__class__.__name__}: {cause} (kept {spool})')
+                continue
+            setattr(self.task, column, locator)
+            log.debug(f'Output pushed for task ({self.task.id}): {locator}')
+            if locator != spool:
+                stored.append((spool, locator))
+        if self.keeper is not None and stored:
+            self.keeper.pushed(self.task.id, stored)
+        return TaskState.WAIT_RATE
+
     def wait_ratelimit(self: TaskExecutor) -> TaskState:
         """Ensure the rate limit is not exceeded."""
         if not self.ratelimit:
@@ -1064,7 +1147,9 @@ class TaskThread(Thread):
                  redirect_errors: IO = None,
                  timeout: int = None,
                  signalwait: int = DEFAULT_SIGNALWAIT,
-                 ratelimit: float = None) -> None:
+                 ratelimit: float = None,
+                 destination: Optional[str] = None,
+                 keeper: Optional[output_io.SpoolKeeper] = None) -> None:
         """Initialize task executor."""
         self.id = id
         super().__init__(name=f'hypershell-executor-{id}')
@@ -1072,7 +1157,8 @@ class TaskThread(Thread):
                                     template=template,
                                     redirect_output=redirect_output, redirect_errors=redirect_errors,
                                     capture=capture, monitor=monitor, timeout=timeout,
-                                    signalwait=signalwait, ratelimit=ratelimit)
+                                    signalwait=signalwait, ratelimit=ratelimit, destination=destination,
+                                    keeper=keeper)
 
     def run_with_exceptions(self: TaskThread) -> None:
         """Run machine."""
@@ -1271,6 +1357,9 @@ class ClientThread(Thread):
 
         capture (bool, optional):
             Isolate task <stdout> and <stderr> in discrete files (default: False).
+            With a destination (`output`, else `task.output`), these files (and the `monitor` file) are
+            stored there when the task ends, and the task records where they went;
+            `task.spool_keep` then sets how many tasks' spool files the client keeps.
 
         monitor (bool, optional):
             Track CPU cores and memory usage of each task (default: False).
@@ -1312,6 +1401,10 @@ class ClientThread(Thread):
         zone (str, optional):
             Name of the zone whose tasks this client runs (default: the default zone).
 
+        output (str, optional):
+            Destination template for captured files, in place of `task.output` (which is
+            then not read). Used only with `capture` or `monitor`.
+
     Example:
         >>> from hypershell.client import ClientThread
         >>> client = ClientThread.new(num_threads=16, address=('localhost', 54321),
@@ -1333,6 +1426,7 @@ class ClientThread(Thread):
     heartbeat: ClientHeartbeatThread
     collector: ClientCollectorThread
     executors: List[TaskThread]
+    keeper: Optional[output_io.SpoolKeeper]
 
     def __init__(self: ClientThread,
                  num_threads: int = DEFAULT_NUM_THREADS,
@@ -1355,9 +1449,21 @@ class ClientThread(Thread):
                  task_signalwait: int = DEFAULT_SIGNALWAIT,
                  ratelimit: float = None,
                  tls: Optional[TLSConfig] = None,
-                 zone: Optional[str] = None) -> None:
+                 zone: Optional[str] = None,
+                 output: Optional[str] = None) -> None:
         """Initialize queue manager and child threads."""
         super().__init__(name='hypershell-client')
+        # A destination that cannot be used refuses the client here, before it connects;
+        # one given as `output` is used in place of `task.output`, which is then not read.
+        if not (capture or monitor):
+            destination = None
+        elif output is not None:
+            destination = output_io.check_template(output)
+        else:
+            destination = output_io.configured_destination()
+        # Spool files are removed only when they are stored elsewhere and a count is set.
+        keep = output_io.configured_spool_keep() if destination else None
+        self.keeper = None if keep is None else output_io.SpoolKeeper(keep)
         advertised, bundlesize = bundlesize, bundlesize or DEFAULT_BUNDLESIZE
         set_resources(cores, memory)
         if num_threads == 0:
@@ -1375,7 +1481,8 @@ class ClientThread(Thread):
                                                bundlesize=advertised, zone=zone, inflight=self.inflight)
         self.heartbeat = ClientHeartbeatThread(queue=self.client, heartrate=heartrate)
         self.collector = ClientCollectorThread(queue=self.client, local=self.outbound,
-                                               bundlesize=bundlesize, bundlewait=bundlewait, inflight=self.inflight)
+                                               bundlesize=bundlesize, bundlewait=bundlewait, inflight=self.inflight,
+                                               keeper=self.keeper)
         if ratelimit is not None:
             ratelimit = ratelimit / num_threads
             log.debug(f'Rate limit enabled: {ratelimit:.2} tasks per second per thread')
@@ -1383,7 +1490,8 @@ class ClientThread(Thread):
                                      inbound=self.inbound, outbound=self.outbound,
                                      redirect_output=redirect_output, redirect_errors=redirect_errors,
                                      template=template, capture=capture, monitor=monitor, timeout=task_timeout,
-                                     signalwait=task_signalwait, ratelimit=ratelimit)
+                                     signalwait=task_signalwait, ratelimit=ratelimit, destination=destination,
+                                     keeper=self.keeper)
                           for count in range(num_threads)]
 
     def run_with_exceptions(self: ClientThread) -> None:
@@ -1395,6 +1503,7 @@ class ClientThread(Thread):
             self.wait_scheduler()
             self.wait_executors()
             self.wait_collector()
+            self.wait_keeper()
             self.wait_heartbeat()
         log.debug('Done')
 
@@ -1414,6 +1523,8 @@ class ClientThread(Thread):
         """Start child threads."""
         self.scheduler.start()
         self.collector.start()
+        if self.keeper is not None:
+            self.keeper.start()
         self.heartbeat.start()
         for executor in self.executors:
             executor.start()
@@ -1437,6 +1548,13 @@ class ClientThread(Thread):
             log.trace(f'Waiting (executor-{thread.id})')
             thread.join()
 
+    def wait_keeper(self: ClientThread) -> None:
+        """Let the spool keeper handle the last hand-over, then end it."""
+        if self.keeper is not None:
+            log.trace('Waiting (spool keeper)')
+            self.keeper.finish()
+            self.keeper.join()
+
     def wait_heartbeat(self: ClientThread) -> None:
         """Signal HALT on heartbeat."""
         log.trace('Waiting (heartbeat)')
@@ -1448,6 +1566,8 @@ class ClientThread(Thread):
         log.warning('Stopping')
         self.scheduler.stop(wait=wait, timeout=timeout)
         self.collector.stop(wait=wait, timeout=timeout)
+        if self.keeper is not None:
+            self.keeper.stop(wait=wait, timeout=timeout)
         super().stop(wait=wait, timeout=timeout)
 
 
@@ -1471,7 +1591,8 @@ def run_client(num_threads: int = DEFAULT_NUM_THREADS,
                task_signalwait: int = DEFAULT_SIGNALWAIT,
                ratelimit: float = None,
                tls: Optional[TLSConfig] = None,
-               zone: Optional[str] = None) -> None:
+               zone: Optional[str] = None,
+               output: Optional[str] = None) -> None:
     """
     Run client until disconnect signal received or `client_timeout` reached.
 
@@ -1512,6 +1633,9 @@ def run_client(num_threads: int = DEFAULT_NUM_THREADS,
 
         capture (bool, optional):
             Isolate task <stdout> and <stderr> in discrete files (default: False).
+            With a destination (`output`, else `task.output`), these files (and the `monitor` file) are
+            stored there when the task ends, and the task records where they went;
+            `task.spool_keep` then sets how many tasks' spool files the client keeps.
 
         monitor (bool, optional):
             Track CPU cores and memory usage of each task (default: False).
@@ -1553,6 +1677,10 @@ def run_client(num_threads: int = DEFAULT_NUM_THREADS,
         zone (str, optional):
             Name of the zone whose tasks this client runs (default: the default zone).
 
+        output (str, optional):
+            Destination template for captured files, in place of `task.output` (which is
+            then not read). Used only with `capture` or `monitor`.
+
     Example:
         >>> from hypershell.client import run_client
         >>> run_client(num_threads=16, address=('localhost', 54321),
@@ -1581,7 +1709,8 @@ def run_client(num_threads: int = DEFAULT_NUM_THREADS,
                               task_signalwait=task_signalwait,
                               ratelimit=ratelimit,
                               tls=tls,
-                              zone=zone)
+                              zone=zone,
+                              output=output)
     try:
         join_waking(thread)
     except Exception:
@@ -1594,7 +1723,7 @@ APP_USAGE = f"""\
 Usage:
   hs client [-h] [-H ADDR] [-p PORT] [-N THREADS] [-C CORES] [-M MEMORY]   
             [--template CMD] [-d DELAY] [-T TIMEOUT] [-W TIMEOUT] [-b SIZE] [-S WAIT] [-w WAIT]
-            [--capture | [-o PATH] [-e PATH]] [--no-confirm] [--monitor] [--zone NAME]
+            [--capture [-o DEST] | [-o PATH] [-e PATH]] [--no-confirm] [--monitor] [--zone NAME]
             [--no-tls | [--tls-ca PATH] [--tls-cert PATH] [--tls-key PATH]]
 
   Launch client directly, run tasks in parallel.\
@@ -1632,9 +1761,10 @@ Options:
       --tls-ca              Path to TLS CA certificate file (default: <auto>).
   -d, --delay-start   SEC   Start-up delay; seconds, 30s, 1h30m or [D-]HH:MM:SS; --delay-start=-10m is random up to 10m (default: {DEFAULT_DELAY}).
       --no-confirm          Disable confirmation of task bundle received.
-  -o, --output        PATH  Redirect task output (default: <stdout>).
+  -o, --output        PATH  Redirect task output (default: <stdout>); with --capture,
+                            destination for captured files (default: task.output).
   -e, --errors        PATH  Redirect task errors (default: <stderr>).
-      --capture             Capture individual task <stdout> and <stderr>.
+      --capture             Capture individual task <stdout> and <stderr> (default: when task.output is set).
       --monitor             Capture cores and memory used by tasks.
   -C, --client-cores  NUM   Limit available cores for client (default: all cores).
   -M, --client-memory MEM   Memory limit for client; K/M/G/T[B|iB] are powers of 1024 (default: all memory).
@@ -1705,6 +1835,10 @@ class ClientApp(ReadingMixin, Application):
     interface.add_argument('--capture', action='store_true')
     interface.add_argument('--monitor', action='store_true')
 
+    # The destination for captured files: -o/--output given with --capture, else `task.output`, which turns
+    # capture on unless -o or -e is given without --capture (checked with the arguments).
+    output: Optional[str] = None
+
     client_cores: Optional[int] = config.client.cores or None
     client_memory: Optional[int] = config.client.memory or None
     ranged(interface, '-C', '--client-cores', setting='client.cores', default=client_cores, dest='client_cores')
@@ -1766,7 +1900,8 @@ class ClientApp(ReadingMixin, Application):
                        task_signalwait=self.task_signalwait,
                        ratelimit=self.ratelimit,
                        tls=self.tls,
-                       zone=self.zone)
+                       zone=self.zone,
+                       output=self.output)
         except gaierror:
             raise HostAddressInfo(f'Could not resolve host \'{self.host}\'')
         except AuthenticationError as error:
@@ -1780,8 +1915,16 @@ class ClientApp(ReadingMixin, Application):
 
     def check_args(self: ClientApp) -> None:
         """Check for logical errors in command-line arguments."""
-        if self.capture and (self.output_path or self.errors_path):
-            raise ArgumentError('Cannot specify --capture with either --output or --errors')
+        if self.capture and self.errors_path:
+            raise ArgumentError('Cannot specify --capture with --errors')
+        # A destination from `task.output` turns capture on, unless -o or -e asks for the merged streams.
+        merged = bool(self.output_path or self.errors_path) and not self.capture
+        if self.capture and self.output_path is not None:
+            self.output = output_io.option_destination(self.output_path)
+        elif not merged:
+            self.output = output_io.configured_destination()
+            if self.output is not None:
+                self.capture = True
         if self.zone is not None:
             try:
                 self.zone = zone_name(self.zone)
@@ -1807,8 +1950,8 @@ class ClientApp(ReadingMixin, Application):
 
     @functools.cached_property
     def output_stream(self: ClientApp) -> IO:
-        """IO stream for task outputs."""
-        return sys.stdout if not self.output_path else open(self.output_path, mode='w')
+        """IO stream for task outputs (with --capture, -o names a destination, not this stream)."""
+        return sys.stdout if (not self.output_path or self.capture) else open(self.output_path, mode='w')
 
     @functools.cached_property
     def errors_stream(self: ClientApp) -> IO:

@@ -512,9 +512,9 @@ function _hs_client() {
         '(--no-tls)--tls-ca[Path to TLS CA certificate file]:ca file:_files' \
         '(-d --delay-start)'{-d,--delay-start}'[Wait before start-up (seconds, 30s, 1h30m, or a Slurm time; --delay-start=-10m is random)]:seconds:(30 60 600 10m -60 -600)' \
         '--no-confirm[Disable confirmation of task bundle received]' \
-        '(--capture)'{-o,--output}'[Redirect task output (default <stdout>)]:output file:_files' \
+        '(-o --output)'{-o,--output}'[Redirect task output (default <stdout>); with --capture, destination for captured files]:output file or destination:_files' \
         '(--capture)'{-e,--errors}'[Redirect task errors (default <stderr>)]:error file:_files' \
-        '(-o --output -e --errors)--capture[Capture individual task <stdout> and <stderr>]' \
+        '(-e --errors)--capture[Capture individual task <stdout> and <stderr> (default: when task.output is set)]' \
         '--monitor[Capture cores and memory used by tasks]' \
         '(-C --client-cores)'{-C,--client-cores}'[Limit available cores for client]:cores:_hs_thread_counts 1' \
         '(-M --client-memory)'{-M,--client-memory}'[Limit available memory for client]:memory:(1GB 2GB 4GB 8GB 16GB 32GB)' \
@@ -542,7 +542,9 @@ function _hs_relay() {
         '--bind[Bind address of relay-local server (default: 0.0.0.0)]:address:(0.0.0.0 localhost 127.0.0.1)' \
         '--advertise[Address site clients dial (default: by --bind)]:address:_hosts' \
         '--port[Port of relay-local server (default: 50002)]:port:_hs_ports' \
-        '--database[Path to relay database]:database file:_files'
+        '--database[Path to relay database]:database file:_files' \
+        '--capture[Site clients capture task <stdout> and <stderr> (default: when task.output is set)]' \
+        '(-o --output)'{-o,--output}'[Destination for captured files, with --capture (default: task.output)]:destination:_files'
 }
 
 # ---------------------------------------------------------------------------
@@ -617,9 +619,9 @@ function _hs_cluster() {
         '(-E --env)'{-E,--env}'[Send environment variables]' \
         '--remote-exe[Path to executable on remote hosts]:remote exe:_files' \
         '(-d --delay-start)'{-d,--delay-start}'[Delay time for launching clients (seconds, 30s, 1h30m, or a Slurm time; --delay-start=-10m is random)]:seconds:(30 60 600 10m -60 -600)' \
-        '(--capture)'{-o,--output}'[File path for task outputs (default <stdout>)]:output file:_files' \
+        '(-o --output)'{-o,--output}'[File path for task outputs (default <stdout>); with --capture, destination for captured files]:output file or destination:_files' \
         '(--capture)'{-e,--errors}'[File path for task errors (default <stderr>)]:error file:_files' \
-        '(-o --output -e --errors)--capture[Capture individual task <stdout> and <stderr>]' \
+        '(-e --errors)--capture[Capture individual task <stdout> and <stderr> (default: when task.output is set)]' \
         '--monitor[Capture cores and memory used by tasks]' \
         '(-c --cores)'{-c,--cores}'[Required cores per task]:cores:(1 2 4 8 16 32)' \
         '(-m --memory)'{-m,--memory}'[Required memory per task]:memory:(1GB 2GB 4GB 8GB 16GB 32GB)' \

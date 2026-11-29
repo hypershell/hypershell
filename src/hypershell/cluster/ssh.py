@@ -182,6 +182,10 @@ class SSHCluster(Thread):
         monitor (bool, optional):
             Track CPU cores and memory usage of each task (default: False).
 
+        output (str, optional):
+            Output destination template handed to the launched clients as ``--capture -o``
+            when they capture (default: none, the clients' own configuration).
+
         client_timeout (int, optional):
             Timeout in seconds before disconnecting from server.
             By default, the client waits for server tor request disconnect.
@@ -269,7 +273,8 @@ class SSHCluster(Thread):
                  tls: Optional[TLSConfig] = None,
                  zone: Optional[str] = None,
                  advertise: Optional[str] = None,
-                 evict_after: int = DEFAULT_EVICT) -> None:
+                 evict_after: int = DEFAULT_EVICT,
+                 output: Optional[str] = None) -> None:
         """Initialize server and client threads."""
         if nodelist is None:
             raise AttributeError('Expected nodelist')
@@ -315,7 +320,8 @@ class SSHCluster(Thread):
                           capture=capture, monitor=monitor,
                           client_cores=client_cores, client_memory=client_memory,
                           client_timeout=client_timeout, task_timeout=task_timeout,
-                          ratelimit=ratelimit, tls_enabled=tls is not None, zone=zone)
+                          ratelimit=ratelimit, tls_enabled=tls is not None, zone=zone,
+                          output=output if capture else None)
             for host in self.hosts
         ]
         super().__init__(name='hypershell-cluster')

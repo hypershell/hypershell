@@ -169,6 +169,10 @@ class LocalCluster(Thread):
             Period in seconds the server waits on a client's heartbeat before evicting it.
             See :const:`~hypershell.server.DEFAULT_EVICT`.
 
+        output (str, optional):
+            Destination template for captured files, in place of `task.output` (which the
+            client then does not read). Used only with `capture` or `monitor`.
+
     Example:
         >>> from hypershell.cluster import LocalCluster
         >>> cluster = LocalCluster.new(
@@ -217,7 +221,8 @@ class LocalCluster(Thread):
                  from_json: bool = False,
                  tls: Optional[TLSConfig] = None,
                  zone: Optional[str] = None,
-                 evict_after: int = DEFAULT_EVICT) -> None:
+                 evict_after: int = DEFAULT_EVICT,
+                 output: Optional[str] = None) -> None:
         """Initialize with server and single client thread."""
         auth = secrets.token_hex(64)
         # In JSON mode the server expands the template submit-side; the client
@@ -262,7 +267,8 @@ class LocalCluster(Thread):
                                    task_signalwait=task_signalwait,
                                    ratelimit=ratelimit,
                                    tls=tls,
-                                   zone=zone)
+                                   zone=zone,
+                                   output=output)
         super().__init__(name='hypershell-cluster')
 
     def run_with_exceptions(self: LocalCluster) -> None:
