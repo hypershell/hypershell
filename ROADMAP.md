@@ -225,6 +225,17 @@ Depends on: — · Refs: `hypershell/hypershell-nextflow` (`DESIGN.md` item 6; i
 release carrying this)*
 **Seed:** [`issues/autoscaling-cluster-ignores-usr1.md`](issues/autoscaling-cluster-ignores-usr1.md) · *status: unshaped*
 
+## SIGUSR1 does not drain a cluster while its task input is still open
+
+`hs cluster` reads stdin by default; while that input stays open, SIGUSR1 stops scheduling but the
+server waits on its submitter, so clients are never told to shut down and the process stays up until
+terminated. Pre-existing on every cluster kind, and found by `autoscaling-cluster-ignores-usr1`'s
+review.
+
+*Target: 2.9.x · Horizon: near-term, small · Depends on: `autoscaling-cluster-ignores-usr1` · Refs:
+`spec/autoscaling-cluster-ignores-usr1/` (REVIEW cycle 2, F3)*
+**Seed:** [`issues/sigusr1-drain-open-stdin.md`](issues/sigusr1-drain-open-stdin.md) · *status: unshaped*
+
 ## A relay with no launcher exits when its client program is missing
 
 Started directly, a site client whose program does not exist raises in the site scaler, and the
