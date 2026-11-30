@@ -89,8 +89,9 @@ with relay sites.
   that holds no site client at that moment, so that no relay holds the server up. *(Mechanism and
   scope: C1.)*
 - **R7** — The drain SHALL be bounded by work handed out before the signal: after it, no task is
-  loaded and no client is launched, so the time to exit is at most the longest remaining run of a
-  task already held or staged (each capped by its walltime, `-W`, when one is set), plus the
+  loaded and no client is launched, so the time to exit is at most the longest remaining work of any
+  one client: the sum of the remaining runs of the tasks it holds and has staged, which run on its
+  task threads (each capped by its walltime, `-W`, when one is set), plus the
   start-up of a client launched before the signal and not yet registered (including its
   `--delay-start`), plus one eviction period (`server.evict`) for a client or relay that stops
   beating, plus one `relay.heartrate` period for an idle relay to learn it is retired (C1), plus
@@ -152,6 +153,15 @@ in its own phase, so a different answer changes that phase, not the rest.
   would be a new option or setting: under the CLI ruling of 2026-11-29 an option needs the
   maintainer's explicit approval, and none is planned here. **Ruling: R7 as written**; the caller
   chooses its grace period and falls back to SIGTERM. A fixed cap is not part of this fix.
+
+- **Q:** May the fix touch `server.py` after all? — **A:** Yes, minimally (maintainer, 2026-11-29,
+  at review cycle 1, F1): the heart monitor gains a hold check, empty by default so plain `hs server`
+  is unchanged, which the autoscaling cluster sets while any client it launched before the signal is
+  still running and has not registered. That client then registers, is told to shut down, and exits
+  0. This narrows C2's ruling, which kept `server.py` out of the patch.
+- **Q:** Is R7's bound per task or per client? — **A:** Per client: a client runs what it holds and
+  has staged on its task threads, so the bound is the largest sum over one client, as R7 now reads
+  (foreman, 2026-11-29, at review cycle 1, F2).
 
 ## Related materials
 
