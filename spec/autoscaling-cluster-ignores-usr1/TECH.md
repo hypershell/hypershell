@@ -3,7 +3,7 @@ slug: autoscaling-cluster-ignores-usr1
 title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
-status: blocked
+status: in_review
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
 current_phase: done
@@ -101,7 +101,9 @@ inside the regions PLAN §4 names as unchanged since `2.9.0`; do not touch the `
 lines of `cluster/remote.py`, and put new tests in the new file `tests/test_autoscale_drain.py`.
 Review cycle 1 adds `server.py` (the hold) and `cluster/launch.py` (a launch counter); both hunks
 apply to `2.9.0` (checked against a `git archive 2.9.0` tree). Review cycle 2 adds a failed-exit
-counter beside it in `cluster/launch.py`; the whole diff still applies there, offsets only.
+counter beside it in `cluster/launch.py`; the whole diff still applies there, offsets only. Review
+cycle 3 (the fourth build cycle) calls `Scheduler.wake()`, which `2.9.0` already has, from the two
+wrappers only; the whole diff still applies there.
 
 ## Frontmatter field reference
 
@@ -268,6 +270,32 @@ still running, stops its server and exits 0 (PLAN 2.3).
     plus the drain), against 32.0 s with the cycle-1 predicate on the same test. The late-client
     tests are unchanged: 11.7 s (reviewer repro), 8.4 s (beside a busy client), 5.4 s (late launch
     exits 7), 6.6 s (`--delay-start`).
+- **Review cycle 3, F1 remediation (2026-11-30, a fourth cycle the maintainer authorized)** — after
+  an idle period the drain waited out the scheduler's back-off, up to `server.poll` (REVIEW F1;
+  maintainer's ruling in GOAL *Clarifications*, 2026-11-30: wake the scheduler, no `server.py` change).
+  - [x] `cluster/remote.py`: `AutoScalingCluster.wake_scheduler()` calls the server's
+        `scheduler.machine.wake()` once the autoscaler has ended and `stop_signalled()` holds, while
+        the scheduler thread runs; the server join loop calls it on every pass, before its
+        `WAKE_INTERVAL` join.
+  - [x] Tests: unit (`TestSchedulerWoken`, fake server and scheduler) — the loop wakes the scheduler
+        on SIGUSR1 and SIGUSR2, wakes it again until it ends, and wakes nothing before the signal or
+        without a scheduler; integration, signalled just after a full back-off of `-Q 12` starts
+        (read from the TRACE log, after 15 s of idle) — one idle connected client (review S3) and a
+        client that idled out (S4): exit 0 within 8 s, rows disconnected, not evicted.
+- **As built (F1, cycle 3):**
+  - The wake is repeated, not sent once. `Dispatcher.wake()` bumps the generation, so a wake before
+    the scheduler's wait still ends it, but one that lands between the scheduler's read of the
+    signal (the top of `load_bundle`) and its read of the generation (`refills()`) is taken into
+    that generation and the following back-off runs its full length. Repeating it each pass
+    (0.5 s) while the scheduler thread is alive closes that window; once the scheduler reads the
+    signal it ends, and the wakes stop. Nothing else waits on the dispatcher's `need` condition.
+  - Gated on the autoscaler having stopped on the signal, read with `stop_signalled()` as
+    `never_connected` and `wait_launched` do, so a fixed-policy autoscaler that ended before the
+    signal still counts once it arrives. The relay's site cluster, whose drain never sets the
+    signal, never wakes.
+  - Measured (integration tests, signal → exit): one idle client **1.3 s**, client left **2.1 s**,
+    against **12.5 s** and **12.2 s** on c6730628 (one full `-Q 12` back-off). Test wall 17 s and
+    19 s each.
 
 ## Phase P3 — Autoscaling server: stop publishing on the signal, join the server, end with no relay
 **Satisfies:** R2, R3, R4 (server), R7 (server part), R8 (server) · **Depends on:** P2
@@ -300,6 +328,20 @@ its relays are gone, or at once if none ever connected (PLAN 2.4).
         `read_zone_loads`: `check()` plans a change, `publish()` goes to DRAIN, and the published
         version and entries are unchanged after a drain pass; without the signal the same check
         publishes the next version.
+- **Review cycle 3, F1 remediation (2026-11-30, a fourth cycle the maintainer authorized)** — the
+  server drain after an idle period waited out the scheduler's back-off (REVIEW F1, S5).
+  - [x] `cluster/topology.py`: `AutoScalingServer.wake_scheduler()` calls the server's
+        `scheduler.machine.wake()` once `publisher_stopped()` (the signal received and the publisher
+        drained on it, or ended), while the scheduler thread runs; the join loop calls it on every
+        pass. `never_connected()` reads the same `publisher_stopped()` (no change in its rule).
+  - [x] Tests: unit — the loop wakes on SIGUSR1 and SIGUSR2 and again until the scheduler ends, and
+        wakes nothing while the publisher still plans or before the signal; integration (review
+        S5-idle) — an idle relay (`relay.upstream.heartrate` 1 s), signalled just after a full
+        `-Q 12` back-off starts: the relay is retired and exits 0, the server exits 0 within 8 s.
+- **As built (F1, cycle 3):** the wake is repeated on each pass, as for the cluster (P2 note). The
+  publisher is still in DRAIN after the signal, so the loop's pass is its `WAKE_INTERVAL` join.
+  Measured: **4.3 s** signal → exit (three runs, 4.33–4.39 s; most of it the retired relay's own
+  shutdown, unchanged with heartrate 1 s or 2 s), against **14.4 s** on c6730628.
 
 ## Phase P4 — Idle relays are retired once the server drains (C1)
 **Satisfies:** R6, R7 (relay part), R8 (server with a relay) · **Depends on:** P3

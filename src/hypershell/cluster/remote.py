@@ -1098,9 +1098,10 @@ class AutoScalingCluster(Thread):
         connected to would wait for its first one, so once the signal is seen and no client this
         cluster launched is still running, it is stopped outright: nothing was ever staged, so nothing
         is lost. A server whose clients have all left is held up while a client this cluster launched
-        may still be starting (see `holds_server`). After a drain, the clients this cluster launched
-        are waited on, up to `LAUNCHED_EXIT_WAIT` seconds in all, and never terminated: one still
-        running then is warned about by pid and left.
+        may still be starting (see `holds_server`). While the server drains, its scheduler is woken
+        (see `wake_scheduler`), so it reads the signal without waiting out its poll interval. After a
+        drain, the clients this cluster launched are waited on, up to `LAUNCHED_EXIT_WAIT` seconds in
+        all, and never terminated: one still running then is warned about by pid and left.
         """
         self.server.start()
         self.server.wait_scheduling()  # NOTE: clients never idle while a task file is read
@@ -1121,10 +1122,25 @@ class AutoScalingCluster(Thread):
             if self.never_connected():
                 log.debug('No client ever connected - stopping server')
                 self.server.stop(wait=True, leave_input=True)
+            self.wake_scheduler()
             self.server.join(timeout=WAKE_INTERVAL)
         self.server.join()
         if self.autoscaler.machine.stop_signalled():
             self.wait_launched()
+
+    def wake_scheduler(self: AutoScalingCluster) -> None:
+        """
+        Once the autoscaler has stopped on SIGUSR1 or SIGUSR2, wake the server's scheduler until it has ended.
+
+        An idle scheduler reads the signal only between back-offs of up to the server's poll interval,
+        and the server tells its clients to shut down only once it has read it. A wake ends a back-off
+        at once, but one that lands between the scheduler's read of the signal and its read of new
+        demand is missed, so the wake is repeated on each pass of the join loop while the scheduler runs.
+        """
+        scheduler = self.server.scheduler
+        if (scheduler is not None and scheduler.is_alive()
+                and not self.autoscaler.is_alive() and self.autoscaler.machine.stop_signalled()):
+            scheduler.machine.wake()
 
     def never_connected(self: AutoScalingCluster) -> bool:
         """True once signalled, with the autoscaler ended, no launched client running, and no client ever connected.

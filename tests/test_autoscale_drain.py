@@ -47,8 +47,8 @@ from hypershell.server import HeartMonitor, HeartbeatState
 from hypershell.core.topology import Bounds, Entry, SiteRegistry, Topology, request_text
 from hypershell.cluster import remote, watch, topology as topology_module
 from hypershell.cluster.remote import AutoScaler, AutoScalerPhase, AutoScalerState, AutoScalingCluster
-from hypershell.cluster.topology import (TopologyPublisher, TopologyPublisherState, TopologyPublisherThread,
-                                         idle_identities)
+from hypershell.cluster.topology import (AutoScalingServer, TopologyPublisher, TopologyPublisherState,
+                                         TopologyPublisherThread, idle_identities)
 from hypershell.cluster.demand import ZoneRef
 
 
@@ -412,14 +412,17 @@ def signal_and_wait(proc: subprocess.Popen, signum: int, log_path: Path) -> Tupl
     return status, time.monotonic() - sent
 
 
-def start_cluster(site: Path, *args: str) -> Tuple[subprocess.Popen, Path]:
-    """Start an autoscaling `hs cluster` in `site` on loopback, launching clients with `env`, in its own session."""
+def start_cluster(site: Path, *args: str, env: Optional[Dict[str, str]] = None) -> Tuple[subprocess.Popen, Path]:
+    """Start an autoscaling `hs cluster` in `site` on loopback, launching clients with `env`, in its own session.
+
+    Variables in `env` are added to the test's environment, for the cluster and the clients it launches.
+    """
     log_path = site / f'cluster-{time.monotonic_ns()}.log'
     argv = [HS, 'cluster', '--autoscaling', 'dynamic', '-P', '1', '-X', '0', '-Y', '1', '--launcher', 'env',
             '--no-tls', '-H', ADDRESS, '-p', str(free_port()), *args]
     with open(log_path, mode='w') as stream:
-        proc = subprocess.Popen(argv, cwd=site, env=hs_env(), stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                start_new_session=True)
+        proc = subprocess.Popen(argv, cwd=site, env={**hs_env(), **(env or {})}, stdin=subprocess.DEVNULL,
+                                stdout=stream, stderr=stream, start_new_session=True)
     return proc, log_path
 
 
@@ -739,11 +742,11 @@ class TestPublisherSignal:
         assert machine.wait() is TopologyPublisherState.WAIT and not machine.signalled
 
 
-def start_server(site: Path, *args: str) -> Tuple[subprocess.Popen, Path, int]:
+def start_server(site: Path, *args: str, env: Optional[Dict[str, str]] = None) -> Tuple[subprocess.Popen, Path, int]:
     """Start `hs server --autoscaling` in `site` on loopback, in its own session; return it, its log and port."""
     port = free_port()
     log_path = site / f'server-{time.monotonic_ns()}.log'
-    env = {**hs_env(), 'HYPERSHELL_SERVER_AUTH': AUTH}
+    env = {**hs_env(), 'HYPERSHELL_SERVER_AUTH': AUTH, **(env or {})}
     argv = [HS, 'server', '--autoscaling', '--no-tls', '-H', ADDRESS, '-p', str(port), '-P', '2', *args]
     with open(log_path, mode='w') as stream:
         proc = subprocess.Popen(argv, cwd=site, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
@@ -902,7 +905,7 @@ def test_drain_ends_only_when_halted(monkeypatch: MonkeyPatch) -> None:
     assert not thread.is_alive() and time.monotonic() - started < 3
 
 
-def start_relay(site: Path, port: int) -> Tuple[subprocess.Popen, Path]:
+def start_relay(site: Path, port: int, env: Optional[Dict[str, str]] = None) -> Tuple[subprocess.Popen, Path]:
     """Start `hs relay` against the server on loopback `port`, in its own session and site.
 
     Its one site client is launched through `true`, which exits at once: the relay never holds a site client.
@@ -910,7 +913,7 @@ def start_relay(site: Path, port: int) -> Tuple[subprocess.Popen, Path]:
     relay_site = site / 'relay-site'
     relay_site.mkdir(exist_ok=True)
     log_path = site / 'relay.log'
-    env = {**hs_env(), 'HYPERSHELL_SITE': str(relay_site), 'HYPERSHELL_RELAY_UPSTREAM_AUTH': AUTH}
+    env = {**hs_env(), 'HYPERSHELL_SITE': str(relay_site), 'HYPERSHELL_RELAY_UPSTREAM_AUTH': AUTH, **(env or {})}
     env.pop('HYPERSHELL_DATABASE_FILE', None)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((ADDRESS, 0))
@@ -947,4 +950,232 @@ def test_server_with_an_idle_relay_retires_it_and_exits(temp_site: Path) -> None
     assert 'Autoscale stop (SIGUSR1: publishing no new targets)' in server_text
     assert '(no site client while the server drains)' in server_text
     assert 'No relay ever connected' not in server_text
+    assert 'Upstream heartbeat - final' in relay_text
+
+
+# --- After an idle period the signal is read at once ----------------------------------------------------
+#
+# An idle scheduler backs off up to the server's poll interval between reads of the signal, and the
+# server tells its clients to shut down only once it has read it. The autoscaling cluster and server
+# wake it once their autoscaler or publisher has stopped on the signal, and again on each pass while it
+# has not yet ended, so a wake that lands between its read of the signal and its next back-off is not lost.
+
+
+class FakeScheduler:
+    """The server's scheduler thread: it ends at its `reads`-th wake, as a back-off ended by a wake reads the signal."""
+
+    def __init__(self, reads: int = 1) -> None:
+        self.reads = reads
+        self.wakes: List[bool] = []  # Whether the signal had been received at each wake
+        self.machine = self
+
+    def wake(self) -> None:
+        self.wakes.append(hypershell.core.signal.check_signal() in (signal.SIGUSR1, signal.SIGUSR2))
+
+    def is_alive(self) -> bool:
+        return len(self.wakes) < self.reads
+
+
+class FakeServer:
+    """A server that lives until its scheduler ends, or for `passes` reads of `is_alive` (its back-off running out)."""
+
+    def __init__(self, scheduler: Optional[FakeScheduler], passes: int = 40) -> None:
+        self.scheduler = scheduler
+        self.passes = passes
+        self.heartmonitor = SimpleNamespace(machine=SimpleNamespace(startup_phase=False))
+        self.ran_out = False
+
+    def start(self) -> None:
+        pass
+
+    def wait_scheduling(self) -> None:
+        pass
+
+    def is_alive(self) -> bool:
+        self.passes -= 1
+        self.ran_out = self.passes < 0
+        return not self.ran_out and (self.scheduler is None or self.scheduler.is_alive())
+
+    def join(self, timeout: Optional[float] = None) -> None:
+        pass
+
+    def stop(self, wait: bool = False, timeout: Optional[float] = None, **options: Any) -> None:
+        pytest.fail('the server is stopped outright')
+
+
+def ended(machine: Any = None) -> SimpleNamespace:
+    """A thread stand-in that has ended (its `machine`, if any, kept)."""
+    return SimpleNamespace(machine=machine, start=lambda: None, is_alive=lambda: False,
+                           join=lambda timeout=None: None, stop=lambda wait=False, timeout=None: None)
+
+
+def idle_cluster(server: FakeServer) -> AutoScalingCluster:
+    """An autoscaling cluster whose autoscaler has ended with no client launched, over `server`."""
+    cluster = AutoScalingCluster(launcher='false', bind=(ADDRESS, free_port()))
+    cluster.autoscaler = ended(cluster.autoscaler.machine)
+    cluster.server = server
+    return cluster
+
+
+def idle_server(server: FakeServer, signalled: bool = True) -> AutoScalingServer:
+    """An autoscaling server over `server` whose publisher is draining (`signalled`) or still planning."""
+    autoscaling = AutoScalingServer(address=(ADDRESS, free_port()))
+    machine = SimpleNamespace(signalled=signalled, halt=lambda: None)
+    autoscaling.publisher = SimpleNamespace(machine=machine, start=lambda: None, is_alive=lambda: True,
+                                            join=lambda timeout=None: None, stop=lambda wait=False, timeout=None: None)
+    autoscaling.server = server
+    return autoscaling
+
+
+@mark.unit
+class TestSchedulerWoken:
+    """Once the autoscaler or publisher has stopped on the signal, the server's scheduler is woken until it ends."""
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_the_cluster_wakes_its_scheduler_on_the_signal(self, monkeypatch: MonkeyPatch, signum: int) -> None:
+        received(monkeypatch, signum)
+        server = FakeServer(FakeScheduler())
+        idle_cluster(server).run_with_exceptions()
+        assert server.scheduler.wakes == [True] and not server.ran_out
+
+    def test_the_cluster_wakes_again_until_the_scheduler_ends(self, monkeypatch: MonkeyPatch) -> None:
+        """A wake that lands between the scheduler's read of the signal and its read of new demand is missed."""
+        received(monkeypatch, signal.SIGUSR1)
+        server = FakeServer(FakeScheduler(reads=3))
+        idle_cluster(server).run_with_exceptions()
+        assert server.scheduler.wakes == [True, True, True] and not server.ran_out
+
+    def test_the_cluster_wakes_nothing_before_the_signal(self, no_signal) -> None:
+        server = FakeServer(FakeScheduler(), passes=5)
+        cluster = idle_cluster(server)
+        cluster.wake_scheduler()
+        assert server.scheduler.wakes == []
+
+    def test_the_cluster_with_no_scheduler_wakes_nothing(self, monkeypatch: MonkeyPatch) -> None:
+        received(monkeypatch, signal.SIGUSR1)
+        idle_cluster(FakeServer(None)).wake_scheduler()
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_the_server_wakes_its_scheduler_on_the_signal(self, monkeypatch: MonkeyPatch, signum: int) -> None:
+        received(monkeypatch, signum)
+        server = FakeServer(FakeScheduler())
+        idle_server(server).run_with_exceptions()
+        assert server.scheduler.wakes == [True] and not server.ran_out
+
+    def test_the_server_wakes_again_until_the_scheduler_ends(self, monkeypatch: MonkeyPatch) -> None:
+        received(monkeypatch, signal.SIGUSR1)
+        server = FakeServer(FakeScheduler(reads=3))
+        idle_server(server).run_with_exceptions()
+        assert server.scheduler.wakes == [True, True, True] and not server.ran_out
+
+    def test_the_server_wakes_nothing_before_the_publisher_stops(self, monkeypatch: MonkeyPatch) -> None:
+        """The publisher has not yet read the signal: it is still publishing, so the scheduler is left to it."""
+        received(monkeypatch, signal.SIGUSR1)
+        server = FakeServer(FakeScheduler())
+        idle_server(server, signalled=False).wake_scheduler()
+        assert server.scheduler.wakes == []
+
+    def test_the_server_wakes_nothing_before_the_signal(self, no_signal) -> None:
+        server = FakeServer(FakeScheduler())
+        idle_server(server).wake_scheduler()
+        assert server.scheduler.wakes == []
+
+
+IDLE_POLL: Final[float] = 12
+"""Seconds of the server's poll (`-Q`) in the tests that signal after an idle period.
+
+An idle scheduler's back-off doubles from half a second up to the poll, so its first full one starts
+after 15 seconds of idle, longer than the poll. Each of these tests signals just after a full back-off
+has started, when the scheduler would next read the signal a whole poll later.
+"""
+
+IDLE_BOUND: Final[float] = IDLE_POLL * 2 / 3
+"""Seconds within which a process signalled just after a full back-off started must exit: well inside one poll.
+
+Without the wake it exits only after that back-off, a whole poll later; with it, within a few seconds
+(the idle relay's own shutdown takes the longest, about four).
+"""
+
+TRACED: Final[Dict[str, str]] = {'HYPERSHELL_LOGGING_LEVEL': 'TRACE'}
+"""Environment of a process whose scheduler's back-offs the test reads from its log."""
+
+
+def back_offs(log_path: Path) -> int:
+    """The number of full back-offs the scheduler has started, as its log shows."""
+    return log_path.read_text().count(f'backing off {IDLE_POLL:g} seconds')
+
+
+def signal_in_back_off(proc: subprocess.Popen, log_path: Path, signum: int = signal.SIGUSR1) -> Tuple[int, float]:
+    """Wait for the scheduler to start a new full back-off, then send `signum`; return the exit status and seconds."""
+    seen = back_offs(log_path)
+    assert until(lambda: back_offs(log_path) > seen, interval=0.05), log_path.read_text()[-4000:]
+    return signal_and_wait(proc, signum, log_path)
+
+
+@mark.integration
+def test_idle_cluster_with_a_client_drains_at_once(temp_site: Path) -> None:
+    """One client connected and idle past the poll: on the signal it is told to shut down at once, and both exit 0."""
+    site = Path(temp_site)
+    proc, log_path = start_cluster(site, '-I', '1', '-T', '300', '-Q', f'{IDLE_POLL:g}', env=TRACED)
+    try:
+        assert until(lambda: 'Autoscale adding client' in log_path.read_text()), log_path.read_text()[-4000:]
+        assert until(lambda: len(client_rows(site)) == 1), log_path.read_text()[-4000:]
+        status, elapsed = signal_in_back_off(proc, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= IDLE_BOUND, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    [pid] = re.findall(r'Autoscale adding client \((\d+), zone: default\)', log_text)
+    assert f'Autoscale client disconnected ({pid})' in log_text
+    assert 'exited with status' not in log_text and 'still running after' not in log_text
+    [(_, disconnected_at, evicted)] = client_rows(site)
+    assert disconnected_at is not None and not evicted
+
+
+@mark.integration
+def test_idle_cluster_whose_client_left_exits_at_once(temp_site: Path) -> None:
+    """A client that connected and idled out, then a full back-off: on the signal the cluster exits 0 at once."""
+    site = Path(temp_site)
+    proc, log_path = start_cluster(site, '-I', '1', '-T', '2', '-Q', f'{IDLE_POLL:g}', env=TRACED)
+    try:
+        assert until(lambda: 'Autoscale client disconnected' in log_path.read_text()), log_path.read_text()[-4000:]
+        status, elapsed = signal_in_back_off(proc, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= IDLE_BOUND, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert 'No client ever connected' not in log_text
+    [(_, disconnected_at, evicted)] = client_rows(site)
+    assert disconnected_at is not None and not evicted
+
+
+IDLE_RELAY_HEARTRATE: Final[float] = 1
+"""Seconds between the idle relay's beats upstream in the test after an idle period, so its retirement is quick."""
+
+
+@mark.integration
+def test_idle_server_with_an_idle_relay_exits_at_once(temp_site: Path) -> None:
+    """A relay with no site client, then a full back-off: on the signal the relay is retired and both exit 0 at once."""
+    site = Path(temp_site)
+    server, server_log, port = start_server(site, '-Q', f'{IDLE_POLL:g}', env=TRACED)
+    relay_proc = None
+    try:
+        relay_proc, relay_log = start_relay(site, port,
+                                            env={'HYPERSHELL_RELAY_UPSTREAM_HEARTRATE': f'{IDLE_RELAY_HEARTRATE:g}'})
+        assert until(lambda: '(1 relay identities)' in server_log.read_text() or relay_proc.poll() is not None), \
+            server_log.read_text()[-4000:] + relay_log.read_text()[-4000:]
+        assert relay_proc.poll() is None, relay_log.read_text()[-4000:]
+        status, elapsed = signal_in_back_off(server, server_log)
+        relay_status = relay_proc.wait(timeout=EXIT_TIMEOUT)
+    finally:
+        kill_group(server)
+        if relay_proc is not None:
+            kill_group(relay_proc)
+    server_text, relay_text = server_log.read_text(), relay_log.read_text()
+    assert status == exit_status.success, server_text[-4000:]
+    assert relay_status == exit_status.success, relay_text[-4000:]
+    assert elapsed <= IDLE_BOUND, f'{elapsed:.1f}s\n' + server_text[-4000:]
+    assert '(no site client while the server drains)' in server_text
     assert 'Upstream heartbeat - final' in relay_text

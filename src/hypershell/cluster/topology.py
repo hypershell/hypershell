@@ -702,8 +702,9 @@ class AutoScalingServer(Thread):
 
         The publisher and the server are joined together, in bounded steps: a publisher that fails
         raises here, and a server that has ended halts the publisher. On SIGUSR1 or SIGUSR2 the server
-        drains its relays and ends; a server no relay ever connected to would wait for its first one,
-        so once the signal is seen it is stopped outright.
+        drains its relays and ends, its scheduler woken so it reads the signal without waiting out its
+        poll interval (see `wake_scheduler`); a server no relay ever connected to would wait for its
+        first one, so once the signal is seen it is stopped outright.
         """
         self.server.start()
         self.server.wait_scheduling()
@@ -717,6 +718,7 @@ class AutoScalingServer(Thread):
             if self.never_connected():
                 log.debug('No relay ever connected - stopping server')
                 self.server.stop(wait=True)
+            self.wake_scheduler()
         if self.publisher.is_alive() and self.publisher.machine.signalled:
             self.publisher.machine.halt()  # The drain is over: nothing is left to publish.
         elif self.publisher.is_alive():
@@ -726,10 +728,26 @@ class AutoScalingServer(Thread):
 
     def never_connected(self: AutoScalingServer) -> bool:
         """True once the publisher has stopped on SIGUSR1 or SIGUSR2 (or ended) and no relay ever connected."""
+        return self.publisher_stopped() and self.server.is_alive() and self.server.heartmonitor.machine.startup_phase
+
+    def publisher_stopped(self: AutoScalingServer) -> bool:
+        """True once the process has received SIGUSR1 or SIGUSR2 and the publisher has stopped on it (or ended)."""
         publisher = self.publisher
-        return (check_signal() in (SIGUSR1, SIGUSR2) and self.server.is_alive()
-                and (publisher.machine.signalled or not publisher.is_alive())
-                and self.server.heartmonitor.machine.startup_phase)
+        return (check_signal() in (SIGUSR1, SIGUSR2)
+                and (publisher.machine.signalled or not publisher.is_alive()))
+
+    def wake_scheduler(self: AutoScalingServer) -> None:
+        """
+        Once the publisher has stopped on SIGUSR1 or SIGUSR2, wake the server's scheduler until it has ended.
+
+        An idle scheduler reads the signal only between back-offs of up to the server's poll interval,
+        and the server tells its relays to shut down only once it has read it. A wake ends a back-off at
+        once, but one that lands between the scheduler's read of the signal and its read of new demand
+        is missed, so the wake is repeated on each pass of the join loop while the scheduler runs.
+        """
+        scheduler = self.server.scheduler
+        if scheduler is not None and scheduler.is_alive() and self.publisher_stopped():
+            scheduler.machine.wake()
 
     def stop(self: AutoScalingServer, wait: bool = False, timeout: int = None) -> None:
         """Stop the publisher, then the server."""
