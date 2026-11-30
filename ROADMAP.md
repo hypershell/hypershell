@@ -31,7 +31,7 @@ The plugin follows published releases, so each line below is a milestone to anno
 
 | Plugin work | Waits on | Planned |
 |---|---|---|
-| Part II: `drain-on-sigusr1`, `upstream-conditional-cancel` | `autoscaling-cluster-ignores-usr1`, `cancel-all-conditional` | 2.9.1, right after 2.10.0a1 (maintainer, 2026-11-29) |
+| Part II: `drain-on-sigusr1`, `upstream-conditional-cancel` | `autoscaling-cluster-ignores-usr1`, `cancel-all-conditional` (landed, #132) | 2.9.1, right after 2.10.0a1 (maintainer, 2026-11-29) |
 | Its 2.10 cycle (same minor on client and server) | `client-server-version-alignment` | 2.10.0, after 2.9.1 |
 | Part III | `evicted-client-fencing-and-cancel-reach`, `process-group-signal-teardown`, `submitter-lease`, `per-task-retry-opt-out`, `client-takes-unstartable-work` | 2.10.0 alphas |
 | Per-zone launch failures (DESIGN item 8) | `zone-failed-launches` | 2.10.0 |
@@ -405,18 +405,6 @@ that seam, so this waited rather than building one twice.
 Refs: the corruption half was closed separately by `writeback-scoped-conditional` (#70);
 `hypershell/hypershell-nextflow` Part III*
 **Seed:** [`issues/evicted-client-fencing-and-cancel-reach.md`](issues/evicted-client-fencing-and-cancel-reach.md)
-
-## `Task.cancel_all` overwrites a result that lands before it
-
-The model's cancel writes each row by id whatever its state, so a caller that reads its unfinished
-tasks and then cancels them overwrites any result that lands in between with `-1`. `hypershell-mcp`
-does exactly that; `nf-hypershell` keeps its own conditional copy. `hs update --cancel` is not
-affected: its filter is part of the UPDATE.
-
-*Target: 2.9.x · Horizon: right after 2.10.0a1, released as 2.9.1 (maintainer, 2026-11-29) ·
-Depends on: — · Refs: prerequisite for the submitter lease (Part V); `hypershell/hypershell-nextflow`
-(`DESIGN.md` item 7; its Part II waits on a release carrying this)*
-**Seed:** [`issues/cancel-all-conditional.md`](issues/cancel-all-conditional.md) · *status: adopted:cancel-all-conditional*
 
 ## A task whose confirmation has not landed is invisible to orphan recovery
 
@@ -833,7 +821,7 @@ stores naive local times), who sweeps, and reaching tasks already running or hel
 
 *Target: 2.10.0 · Horizon: in the 2.10.0 series, alongside task signing (maintainer, 2026-11-26);
 open whether a lease's owner is the submitter's signing identity · Depends on: a conditional
-`Task.cancel_all` (`issues/cancel-all-conditional.md`); cancel reach for running tasks
+`Task.cancel_all` (`cancel-all-conditional`, landed, #132); cancel reach for running tasks
 (`issues/evicted-client-fencing-and-cancel-reach.md`) · Refs: `hypershell/hypershell-nextflow`
 attached mode and its Part III; `issues/untrusted-server-task-signing.md`*
 **Seed:** [`issues/submitter-lease.md`](issues/submitter-lease.md) · *status: unshaped*
@@ -939,7 +927,7 @@ The plugin's bridge and `hypershell-mcp` each submit, read status and cancel thr
 `hypershell.data` directly, with no compatibility promise. A documented, versioned interface for
 those three operations (a Python API, a JSON-lines command, or both) would give them one.
 
-*Target: unscheduled · Horizon: — · Depends on: `cancel-all-conditional` · Refs:
+*Target: unscheduled · Horizon: — · Depends on: `cancel-all-conditional` (landed, #132) · Refs:
 `hypershell/hypershell-nextflow` (`DESIGN.md` item 4); `hypershell-mcp`; `event-system`*
 **Seed:** [`issues/programmatic-interface.md`](issues/programmatic-interface.md) · *status: unshaped*
 
