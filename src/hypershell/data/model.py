@@ -1759,7 +1759,8 @@ class Task(Entity):
         An id left out was either complete (its row now reads complete) or missed under
         contention at the bound (its row still reads unfinished, a warning names it, and
         cancelling it again is safe). A caller that relies on a completed task being left as it
-        is requires HyperShell 2.9.1 or later; earlier releases overwrote it.
+        is requires HyperShell 2.9.1 or later in the 2.9 series, or 2.10.0a2 or later; earlier
+        releases, 2.10.0a1 among them, overwrote it.
         """
         # NOTE: completion_time is set so the task is terminal - otherwise it reads as
         # "interrupted" (scheduled but incomplete) and gets reverted/re-run on restart.
@@ -1776,7 +1777,8 @@ class Task(Entity):
 
         False for a task already complete (succeeded, failed, or cancelled), or one not cancelled
         under contention at the bound (see `cancel_all`). A caller that relies on a completed task
-        being left as it is requires HyperShell 2.9.1 or later.
+        being left as it is requires HyperShell 2.9.1 or later in the 2.9 series, or 2.10.0a2 or
+        later.
         """
         return cls.cancel_all([id, ]) == [id, ]
 
