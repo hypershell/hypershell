@@ -53,3 +53,10 @@ Not a finding: a failed task awaiting retry is complete, so `cancel_all` no long
 ## Human-gate triggers
 
 - **Triggered:** L1 is CONFIRMED in `data/model.py` (docstrings only).
+
+## Review cycle 2 — approved (2026-11-29)
+
+- **Mode:** remediation verification by the foreman, under the maintainer's sign-off of 2026-11-29
+  on L1 (docstring-only): 8fa71ddf changes the two docstrings to name 2.9.1 in the 2.9 series or
+  2.10.0a2 and later, with 2.10.0a1 named as overwriting. No code changed; `tests/test_contended_recovery.py`
+  passes. L2 is handled at the 2.9.1 cherry-pick (the `ROADMAP.md` hunk dropped).
