@@ -1143,15 +1143,26 @@ class AutoScalingCluster(Thread):
         True after SIGUSR1 or SIGUSR2 while a client this cluster launched is still running and may not have registered.
 
         The server's heart monitor reads this before it ends with no client left, so a client still
-        starting at the signal finds the server, is told to shut down, and exits 0. A launched client
-        is taken to have registered once the server has seen as many clients as this cluster launched;
-        one that exits without registering no longer holds the server. Read on the heart monitor's
-        thread; a database found locked holds the server until the next read.
+        starting at the signal finds the server, is told to shut down, and exits 0. A launched process
+        cannot be matched to its registration, so launches are counted: the server is held while its
+        registrations are fewer than the launches less those that exited non-zero. A launch that never
+        started exits non-zero and stops counting; a client that drained exits 0 and still counts, so
+        once every launch that may register has, a process still running (one that outlives its
+        client) no longer holds the server. Read on the heart monitor's thread; a database found
+        locked holds the server until the next read.
         """
         if check_signal() not in (SIGUSR1, SIGUSR2):
             return False
         actuator = self.autoscaler.machine.actuator
-        if not any(proc.poll() is None for proc in list(actuator.clients)):
+        failed = actuator.failed  # NOTE: read before the processes, so one cleaned meanwhile is never counted twice
+        running = False
+        for proc in list(actuator.clients):
+            status = proc.poll()
+            if status is None:
+                running = True
+            elif status != 0:
+                failed += 1
+        if not running:
             return False
         try:
             ever, _ = client_registrations()
@@ -1159,7 +1170,7 @@ class AutoScalingCluster(Thread):
             if not database_locked(error):
                 raise
             return True
-        return ever < actuator.started
+        return ever < actuator.started - failed
 
     def wait_launched(self: AutoScalingCluster) -> None:
         """Wait for the launched clients still running to exit, recording each exit; warn for any left running."""

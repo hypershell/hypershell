@@ -212,6 +212,24 @@ def test_cluster_records_each_exit_and_warns_for_a_client_left_running(monkeypat
     assert actuator.clients == [left] and left.status is None
 
 
+@mark.unit
+def test_the_actuator_counts_each_failed_exit_once() -> None:
+    """Each launched process cleaned after a non-zero exit is counted once, never one that exited 0 or still runs."""
+    cluster = AutoScalingCluster(launcher='false', bind=(ADDRESS, free_port()))
+    actuator = cluster.autoscaler.machine.actuator
+    procs = [FakeProc('default', pid) for pid in (1, 2, 3, 4)]
+    procs[0].status, procs[1].status, procs[2].status = 0, 7, 1
+    actuator.clients = list(procs)
+    assert actuator.failed == 0
+    actuator.clean()
+    assert actuator.failed == 2 and actuator.clients == [procs[3]]
+    actuator.clean()
+    assert actuator.failed == 2
+    procs[3].status = 9
+    actuator.clean()
+    assert actuator.failed == 3 and actuator.clients == []
+
+
 # --- The server is held up for a client still starting -----------------------------------------------
 
 
@@ -300,6 +318,36 @@ class TestClusterHoldsServer:
         assert cluster.holds_server()
         late.status = 7  # It exited without registering.
         assert not cluster.holds_server()
+
+    @mark.parametrize('cleaned', [pytest.param(False, id='listed'), pytest.param(True, id='cleaned')])
+    def test_a_failed_launch_stops_counting(self, monkeypatch: MonkeyPatch, cleaned: bool) -> None:
+        received(monkeypatch, signal.SIGUSR1)
+        failed, lingering = FakeProc('default', 1), FakeProc('default', 2)
+        failed.status = 7  # It exited before the signal without registering.
+        cluster = holding_cluster(monkeypatch, failed, lingering, registered=1)
+        if cleaned:
+            cluster.autoscaler.machine.actuator.clean()
+            assert cluster.autoscaler.machine.actuator.failed == 1
+        # The second launch registered; its process still runs after its client has left.
+        assert not cluster.holds_server()
+
+    def test_a_failed_launch_still_holds_for_a_client_still_starting(self, monkeypatch: MonkeyPatch) -> None:
+        received(monkeypatch, signal.SIGUSR1)
+        failed, late = FakeProc('default', 1), FakeProc('default', 2)
+        failed.status = 7
+        cluster = holding_cluster(monkeypatch, failed, late, registered=0)
+        assert cluster.holds_server()
+        monkeypatch.setattr(remote, 'client_registrations', lambda: (1, 0))
+        assert not cluster.holds_server()
+
+    def test_a_launch_that_exited_0_still_counts(self, monkeypatch: MonkeyPatch) -> None:
+        received(monkeypatch, signal.SIGUSR1)
+        drained, late = FakeProc('default', 1), FakeProc('default', 2)
+        drained.status = 0
+        cluster = holding_cluster(monkeypatch, drained, late, registered=1)
+        cluster.autoscaler.machine.actuator.clean()
+        assert cluster.autoscaler.machine.actuator.failed == 0
+        assert cluster.holds_server()
 
     def test_a_locked_database_holds_until_the_next_read(self, monkeypatch: MonkeyPatch) -> None:
         received(monkeypatch, signal.SIGUSR1)
@@ -596,6 +644,62 @@ def test_cluster_releases_its_server_when_the_late_client_never_starts(temp_site
     assert disconnected_at is not None and not evicted
 
 
+LINGER_WRAPPER: Final[str] = """\
+#!/bin/sh
+# Launch 1 exits 7 without starting its client; every later launch runs its client, records its exit
+# status in LATE_DIR, then lingers LINGER seconds before it exits with that status.
+mkdir -p "$LATE_DIR"
+n=$(ls "$LATE_DIR" | grep -c '^launch[.]')
+n=$((n + 1))
+touch "$LATE_DIR/launch.$n"
+if [ "$n" -eq 1 ]; then
+  echo "$n 7" > "$LATE_DIR/exit.$n"
+  exit 7
+fi
+"$@"
+rc=$?
+echo "$n $rc" > "$LATE_DIR/exit.$n"
+sleep "$LINGER"
+exit $rc
+"""
+"""Launcher wrapper whose first launch fails and whose later launches outlive their clients."""
+
+LINGER: Final[float] = 30
+"""Seconds a launch of the linger wrapper runs on after its client has exited."""
+
+
+@mark.integration
+def test_cluster_after_a_failed_launch_leaves_a_lingering_launch_running(temp_site: Path) -> None:
+    """Launch 1 failed; launch 2 registered and outlives its client: the hold ends, and the cluster exits 0 after its bounded wait."""
+    site = Path(temp_site)
+    wrapper = site / 'linger.sh'
+    wrapper.write_text(LINGER_WRAPPER)
+    log_path = site / f'cluster-{time.monotonic_ns()}.log'
+    env = {**hs_env(), 'LATE_DIR': str(site / 'launches'), 'LINGER': f'{LINGER:g}'}
+    argv = [HS, 'cluster', '--autoscaling', 'fixed', '-P', '1', '-I', '1', '-X', '1', '-Y', '1',
+            '--launcher', f'sh {wrapper}', '--no-tls', '-H', ADDRESS, '-p', str(free_port())]
+    with open(log_path, mode='w') as stream:
+        proc = subprocess.Popen(argv, cwd=site, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                start_new_session=True)
+    try:
+        assert until(lambda: len(launches(log_path.read_text())) == 2), log_path.read_text()[-4000:]
+        assert until(lambda: [row[1] for row in client_rows(site)] == [None]), log_path.read_text()[-4000:]
+        assert launch_exits(site) == {1: 7}
+        status, elapsed = signal_and_wait(proc, signal.SIGUSR1, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= watch.LAUNCHED_EXIT_WAIT + DRAIN_ALLOWANCE < LINGER, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert launch_exits(site) == {1: 7, 2: 0}, log_text[-4000:]
+    first, lingering = launches(log_text)
+    assert f'Autoscale client ({first}, zone: default) exited with status 7' in log_text
+    assert (f'Autoscale client ({lingering}, zone: default) still running after '
+            f'{watch.LAUNCHED_EXIT_WAIT:g} seconds - left running') in log_text
+    [(_, disconnected_at, evicted)] = client_rows(site)
+    assert disconnected_at is not None and not evicted
+
+
 # --- The autoscaling server ---------------------------------------------------------------------------
 
 
@@ -730,6 +834,41 @@ def test_drain_retires_idle_relays_under_the_same_version(monkeypatch: MonkeyPat
     notes = [r.getMessage() for r in caplog.records if 'retired at site' in r.getMessage()]
     assert notes == ['Relay i1 on h-a retired at site A (no site client while the server drains)',
                      'Relay i2 on h-b retired at site A (no site client while the server drains)']
+
+
+@mark.unit
+@mark.parametrize('policy', ['fixed', 'dynamic'])
+@mark.parametrize('during', [pytest.param(False, id='no-signal'), pytest.param(True, id='signal-during-read')])
+def test_a_signal_during_the_check_publishes_no_new_version(monkeypatch: MonkeyPatch, policy: str,
+                                                            during: bool) -> None:
+    """A check that changed the plan publishes a new version only if the signal has not come meanwhile; else it drains."""
+    monkeypatch.setattr(topology_module, 'DRAIN_INTERVAL', 0)
+    monkeypatch.setattr(hypershell.core.signal, 'RECEIVED', None)
+    registry = SiteRegistry()
+    registry.record('r2-default', site='A', zone='default', bounds=Bounds(min=0, max=3, init=2), clients=0,
+                    host='h-r2', instance='i2')
+    dispatcher = Dispatcher()
+    dispatcher.publish(Topology('server:1', {}, checks=1))
+
+    def read_zone_loads(*args, **kwargs) -> Dict[str, Any]:
+        if during:
+            received(monkeypatch, signal.SIGUSR1)
+        return {}
+
+    monkeypatch.setattr(topology_module, 'read_zone_loads', read_zone_loads)
+    machine = TopologyPublisher(dispatcher, registry, policy=policy, period=3600, scheduler_group=lambda: 0)
+    machine.published, machine.topology, machine.count = {}, dispatcher.published, 1
+    assert machine.check() is TopologyPublisherState.PUBLISH
+    assert machine.pending  # The new relay's init clients are planned.
+    if not during:
+        assert machine.publish() is TopologyPublisherState.WAIT
+        assert dispatcher.published.version.endswith(':2') and dispatcher.published.entries
+        return
+    assert machine.publish() is TopologyPublisherState.DRAIN
+    assert machine.signalled and machine.pending is None and machine.count == 1
+    assert machine.drain() is TopologyPublisherState.DRAIN
+    published = dispatcher.published
+    assert (published.version, dict(published.entries)) == ('server:1', {})
 
 
 @mark.unit

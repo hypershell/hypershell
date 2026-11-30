@@ -272,7 +272,8 @@ class LaunchActuator:
 
     `clients` is the flat list of started processes that have not yet been cleaned, every zone
     together. It may be assigned; a process the actuator did not start counts in the own zone.
-    `started` counts every process the actuator started, cleaned or not.
+    `started` counts every process the actuator started, cleaned or not, and `failed` every one
+    cleaned after exiting non-zero; a process is dropped from `clients` before it is counted there.
     """
 
     launch: ClientLaunch
@@ -289,6 +290,7 @@ class LaunchActuator:
         self.described: Set[str] = set()
         self._clients: List[Popen] = []
         self.started = 0
+        self.failed = 0
         self.zones: Dict[int, str] = {}
         self.names: Dict[str, str] = {self.own.id: self.own.name}
 
@@ -355,12 +357,14 @@ class LaunchActuator:
     def clean(self: LaunchActuator) -> List[Popen]:
         """Drop the processes that have exited, and return them; each non-zero exit is warned about, naming its pid and zone."""
         exited = []
+        failed = 0
         for i, client in enumerate(self._clients):
             log.trace(f'Autoscale clean ({i+1}: {client.pid})')
             status = client.poll()
             if status is not None:
                 exited.append(client)
                 if status != 0:
+                    failed += 1
                     zone = self.zone_of(client)
                     log.warning(f'Autoscale client ({client.pid}, zone: {zone.name}) exited with status {status}')
                 else:
@@ -368,6 +372,7 @@ class LaunchActuator:
         if exited:
             gone = {id(client) for client in exited}
             self.clients = [client for client in self._clients if id(client) not in gone]
+            self.failed += failed
         return exited
 
 

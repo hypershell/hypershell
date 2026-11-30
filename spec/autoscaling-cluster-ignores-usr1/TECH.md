@@ -3,7 +3,7 @@ slug: autoscaling-cluster-ignores-usr1
 title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
-status: blocked
+status: in_review
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
 current_phase: done
@@ -29,6 +29,7 @@ phases:
   name: Autoscaling cluster with no client connected ends on the signal (C2)
   status: done
   satisfies:
+  - R3
   - R4
   - R5
   - R7
@@ -99,7 +100,8 @@ the bound is C4. A ruling other than the GOAL's proposal amends that phase here 
 inside the regions PLAN §4 names as unchanged since `2.9.0`; do not touch the `output` parameter
 lines of `cluster/remote.py`, and put new tests in the new file `tests/test_autoscale_drain.py`.
 Review cycle 1 adds `server.py` (the hold) and `cluster/launch.py` (a launch counter); both hunks
-apply to `2.9.0` (checked against a `git archive 2.9.0` tree).
+apply to `2.9.0` (checked against a `git archive 2.9.0` tree). Review cycle 2 adds a failed-exit
+counter beside it in `cluster/launch.py`; the whole diff still applies there, offsets only.
 
 ## Frontmatter field reference
 
@@ -238,6 +240,34 @@ still running, stops its server and exits 0 (PLAN 2.3).
     10 s, SIGUSR1 ~1 s after it): **10.7 s**, exit 0, late client exit 0, both rows disconnected,
     not evicted. Busy + late (`-X 2 -Y 2`, one `sleep 4`): **11.1 s**, both clients exit 0, the task
     succeeded. Integration tests: 15.3 s, 13.6 s and 10.0 s wall each.
+- **Review cycle 2, F1 remediation (2026-11-30)** — after a launch that exited non-zero, the hold
+  outlived every registration (REVIEW F1; maintainer's ruling in GOAL *Clarifications*, 2026-11-30:
+  discount failed exits).
+  - [x] `cluster/launch.py`: `LaunchActuator.failed` counts each process `clean()` drops after a
+        non-zero exit, at the point that already warns about it; it is added after the process has
+        left `clients`.
+  - [x] `cluster/remote.py`: `holds_server` is true only after the signal, while a launched process
+        is running, and while `client_registrations()` is fewer than `started` less the launches
+        that exited non-zero (`failed`, plus any listed process that has exited non-zero but is not
+        yet cleaned). A launch that exited 0 still counts. The locked-database rule is unchanged.
+  - [x] Tests: unit — the reviewer's state (launch 1 exited 7, launch 2 registered and running)
+        gives False, whether launch 1 is still listed or already cleaned; a failed launch beside one
+        still starting still holds until it registers; a launch that exited 0 still counts; the
+        actuator counts each failed exit once. Integration — the reviewer's repro (`--autoscaling
+        fixed -P 1 -I 1 -X 1 -Y 1`, launch 1 exits 7, launch 2 lingers 30 s after its client): exit 0
+        with `still running after 5 seconds - left running` for launch 2.
+- **As built (F1, cycle 2):**
+  - No exit record existed to reuse: `AutoScaler.failures` is the failed-launches run, kept only
+    with `failed_launches` above 0 and reset at each registration, and `clean()` dropped each exit
+    after logging it. The counter sits in that one place, so no second path records exits.
+  - `holds_server` runs on the heart monitor's thread while the autoscaler (before it ends) and the
+    cluster (`never_connected`) may clean. It reads `failed` before it lists the processes, and
+    `clean()` adds to `failed` only after the list is replaced, so a process is never counted twice;
+    a race can only miss one, which keeps the hold (the conservative side).
+  - Measured (signal → exit, integration tests): the repro exits 0 in **7.0 s** (the 5 s C3 wait
+    plus the drain), against 32.0 s with the cycle-1 predicate on the same test. The late-client
+    tests are unchanged: 11.7 s (reviewer repro), 8.4 s (beside a busy client), 5.4 s (late launch
+    exits 7), 6.6 s (`--delay-start`).
 
 ## Phase P3 — Autoscaling server: stop publishing on the signal, join the server, end with no relay
 **Satisfies:** R2, R3, R4 (server), R7 (server part), R8 (server) · **Depends on:** P2
@@ -261,6 +291,15 @@ its relays are gone, or at once if none ever connected (PLAN 2.4).
   - The wrapper's loop joins the publisher while it lives (a publisher failure is raised as
     before), else the server, in `WAKE_INTERVAL` steps. A publisher still alive once the server
     has ended is halted quietly if it was signalled (the drain is over), else stopped as before.
+- **Review cycle 2, F2 remediation (2026-11-30)** — a signal that landed while `check()` read the
+  zone loads let a changed plan be published under a new version (REVIEW F2).
+  - [x] `TopologyPublisher.publish` reads the signal again before it makes a new version, as
+        `AutoScaler.scale()` does before it launches; on the signal it drops the pending entries and
+        goes to DRAIN, so the topology keeps its version and entries.
+  - [x] Test: unit, fixed and dynamic, a new relay with `init=2` and the signal set inside a patched
+        `read_zone_loads`: `check()` plans a change, `publish()` goes to DRAIN, and the published
+        version and entries are unchanged after a drain pass; without the signal the same check
+        publishes the next version.
 
 ## Phase P4 — Idle relays are retired once the server drains (C1)
 **Satisfies:** R6, R7 (relay part), R8 (server with a relay) · **Depends on:** P3

@@ -339,13 +339,14 @@ class TopologyPublisher(StateMachine):
     makes a new version. The publisher never launches or terminates a client and never ends by
     itself.
 
-    On SIGUSR1 or SIGUSR2 (its wait and its check read the signal first) it sets `signalled` and
-    drains: it plans nothing more and publishes no new entries, and every `DRAIN_INTERVAL` seconds
-    it names every relay with no site client as retired (see `idle_identities`), under the same
-    version, entries and checks. A relay with no site client never asks for work, so it would never
-    hear that the server is draining; read as retired it ends by its own retirement. A relay with
-    site clients asks, is told to shut down once its staged tasks are served, and is retired only if
-    it is idle first. The signal is never reset; the drain ends only when the machine is halted.
+    On SIGUSR1 or SIGUSR2 (its wait and its check read the signal first, and a new version is never
+    published without reading it again) it sets `signalled` and drains: it plans nothing more and
+    publishes no new entries, and every `DRAIN_INTERVAL` seconds it names every relay with no site
+    client as retired (see `idle_identities`), under the same version, entries and checks. A relay
+    with no site client never asks for work, so it would never hear that the server is draining;
+    read as retired it ends by its own retirement. A relay with site clients asks, is told to shut
+    down once its staged tasks are served, and is retired only if it is idle first. The signal is
+    never reset; the drain ends only when the machine is halted.
     """
 
     dispatcher: Dispatcher
@@ -487,7 +488,10 @@ class TopologyPublisher(StateMachine):
         return TopologyPublisherState.WAIT
 
     def publish(self: TopologyPublisher) -> TopologyPublisherState:
-        """Publish the pending entries under the next version."""
+        """Publish the pending entries under the next version, unless the signal came during the check: then drain."""
+        if self.stop_signalled():
+            self.pending = None
+            return TopologyPublisherState.DRAIN
         self.count += 1
         version = f'{INSTANCE}:{self.count}'
         self.topology = Topology(version, dict(self.pending), checks=self.checks, retired=self.retired)
