@@ -63,3 +63,71 @@ drain when the server ends first.
 ## Human-gate triggers
 
 - **Triggered:** F1 is CONFIRMED in `cluster/remote.py` (high-blast-radius core).
+
+## Review cycle 2 — changes-requested (2026-11-30)
+
+- **Reviewed commit:** 845b1f51  ·  **Mode:** fresh blind pass over the full spec-excluded diff,
+  graded against GOAL.md as amended in 0323f64f (maintainer's heart-monitor hold; R7 per client).
+
+### Verification run
+
+- `tests/test_autoscale_drain.py` → 42 passed; autoscale, cluster, topology, signal, heart-monitor
+  suites and `tests/cluster` → 653 passed, 1 skipped; `test_topology_plan.py` → 116 passed; relay,
+  cluster, server and compare suites → 758 passed.
+- `sphinx -W --keep-going -b html docs` → exit 0.
+- CLI probes in throwaway sites: zone discovery, busy bundled client, busy relay under
+  `hs server --autoscaling`, no-client with staged tasks, failed-then-good launch, launcher that
+  outlives its client, unpatched 2.9.0 relay against the patched server.
+- The `src`, `docs` and `tests` diff applies to tag 2.9.0 (offsets only); the drain tests give 42
+  passed there.
+
+### Requirement → evidence matrix
+
+| R | Status | Evidence |
+|---|---|---|
+| R1 | ✅ | drain tests; zone-discovery run: no launch after "Autoscale stop", exit 0 in 9.3 s |
+| R2 | ⚠️ F2 | same version, entries and checks after the signal, except the check-to-publish race |
+| R3 | ⚠️ F1 | busy bundled client exit 0 in 8.7 s; busy relay exit 0 in 7.8 s |
+| R4 | ✅ | no client + staged → exit 0 in 2.1 s, 3 reverted; failed-then-good → 3.4 s; late-client tests |
+| R5 | ✅ | all held and staged tasks exit 0; rows disconnected, not evicted |
+| R6 | ✅ | idle relay retires; busy relay drains; unpatched 2.9.0 relay exits 0 |
+| R7 | ✅ | per-client bound in `signals.rst` under `versionchanged:: 2.9.1` |
+| R8 | ✅ | 42 tests; every test marked unit or integration |
+| C1–C4, hold, R7 per client | ✅ (C3 ⚠️ F1) | `wait_exits`; `HeartMonitor.hold` defaults to None (`TestHeartMonitorHold`); no CLI change |
+
+Unmapped changes: none.
+
+### Findings
+
+#### [MEDIUM/CONFIRMED] F1 — after a failed launch, the hold outlives every registration
+- **Where:** `src/hypershell/cluster/remote.py` `holds_server` (`return ever < actuator.started`).
+- **Failure scenario:** a launch that exits without registering leaves `ever < started` true for the
+  rest of the run. After the signal, with every client gone, the server is then held for as long as
+  any launched process runs, even one whose client registered and left (a launcher that outlives its
+  client, a hung process). C3's 5-second wait and its "left running" warning never come into play.
+- **Evidence:** `hs cluster --autoscaling fixed -P 1 -I 1 -X 1 -Y 1 --launcher "sh wrap.sh"` with a
+  wrapper that sleeps 25 s after its client exits: without a failed launch, exit 0 in 8.1 s with
+  "still running after 5 seconds - left running"; with launch 1 exiting 7 first, exit 0 in 27.4 s
+  and no warning. A unit probe (launch 1 exited 7, launch 2 running and registered, SIGUSR1 set)
+  gives `holds_server() = True`.
+- **Touches:** R3, C3, the maintainer's hold clarification.
+
+#### [LOW/CONFIRMED] F2 — a check that sees the signal late can still publish
+- **Where:** `src/hypershell/cluster/topology.py` `TopologyPublisher.publish`.
+- **Failure scenario:** the signal lands while `check()` reads the zone loads, after its own signal
+  check; a changed plan is then published with new targets after the signal, and a relay may launch
+  site clients that are told to shut down at once.
+- **Evidence:** forced interleaving (`RECEIVED` set inside a patched `read_zone_loads`, a new relay
+  with `init=2`), fixed and dynamic policies: `check 2 (signal during read) -> PUBLISH`, then a new
+  version with `r2-default` target 2.
+- **Touches:** R2.
+
+#### [LOW/CONFIRMED, pre-existing] F3 — SIGUSR1 does not drain while stdin is still open
+- **Where:** `ServerThread.run_with_exceptions` blocks in `wait_submitter()`.
+- **Evidence:** autoscaling and local `hs cluster` with stdin from an open fifo: still running after
+  30 s and 20 s. Same on develop and on 2.9.0; outside C2's scope. Not graded; candidate seed.
+
+### Human-gate triggers
+
+- **Triggered:** F1 is CONFIRMED in `cluster/remote.py` (high-blast-radius core). This is cycle 2 of
+  ≤3; a remediation would be reviewed in the last cycle.
