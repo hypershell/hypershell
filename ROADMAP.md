@@ -225,16 +225,27 @@ Depends on: — · Refs: `hypershell/hypershell-nextflow` (`DESIGN.md` item 6; i
 release carrying this)*
 **Seed:** [`issues/autoscaling-cluster-ignores-usr1.md`](issues/autoscaling-cluster-ignores-usr1.md) · *status: unshaped*
 
-## SIGUSR1 does not drain a cluster while its task input is still open
+## SIGUSR1 does not drain a cluster while its task input is still open, and is slow after an idle period
 
 `hs cluster` reads stdin by default; while that input stays open, SIGUSR1 stops scheduling but the
 server waits on its submitter, so clients are never told to shut down and the process stays up until
-terminated. Pre-existing on every cluster kind, and found by `autoscaling-cluster-ignores-usr1`'s
-review.
+terminated. And on a non-autoscaling cluster that has been idle, SIGUSR1 is read only at the end of
+the scheduler's back-off, up to `server.poll` (30 s) late. Pre-existing, and found by
+`autoscaling-cluster-ignores-usr1`'s review, which fixes the back-off delay for autoscaling only.
 
 *Target: 2.9.x · Horizon: near-term, small · Depends on: `autoscaling-cluster-ignores-usr1` · Refs:
-`spec/autoscaling-cluster-ignores-usr1/` (REVIEW cycle 2, F3)*
+`spec/autoscaling-cluster-ignores-usr1/` (REVIEW cycles 2 and 3)*
 **Seed:** [`issues/sigusr1-drain-open-stdin.md`](issues/sigusr1-drain-open-stdin.md) · *status: unshaped*
+
+## A SIGHUP after SIGUSR1 or SIGUSR2 erases the drain request
+
+The signal handler keeps one global, so a SIGHUP replaces a pending SIGUSR1 or SIGUSR2, and log
+rotation then clears it, against the rule that a drain signal is never reset. Code that reads the
+raw flag after a drain began would stop seeing it. Pre-existing; no end-to-end effect reproduced yet.
+
+*Target: 2.9.x · Horizon: near-term, small · Depends on: — · Refs: `core/signal.py`,
+`core/logging.py`; `spec/autoscaling-cluster-ignores-usr1/` (REVIEW cycle 3)*
+**Seed:** [`issues/sighup-overwrites-drain-signal.md`](issues/sighup-overwrites-drain-signal.md) · *status: unshaped*
 
 ## A relay with no launcher exits when its client program is missing
 
