@@ -3,7 +3,7 @@ slug: cancel-all-conditional
 title: Task.cancel_all leaves a completed task as it is
 kind: fix
 appetite: small
-status: in_review
+status: blocked
 branch: fix/cancel-all-conditional
 base: develop
 current_phase: done
@@ -40,10 +40,11 @@ phases:
   verify: HS_TEST_POSTGRES=${HS_TEST_POSTGRES:-postgresql+psycopg://postgres:postgres@localhost:5432/postgres}
     uv run pytest -v tests/test_contended_write.py -k cancel
 review:
-  last_reviewed_commit: ''
-  verdict: none
-  blocked_reason: ''
-  cycle: 0
+  last_reviewed_commit: 0c835eae0ae4a220cb311be416f35afbd98ad659
+  verdict: changes-requested
+  blocked_reason: 'review cycle 1: L1 docstring version floor (data/model.py, human
+    gate)'
+  cycle: 1
 ---
 # TECH.md — `Task.cancel_all` leaves a completed task as it is
 
