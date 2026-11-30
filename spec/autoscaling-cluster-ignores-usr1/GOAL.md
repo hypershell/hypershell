@@ -170,6 +170,12 @@ in its own phase, so a different answer changes that phase, not the rest.
   exits 0 and still counts. The remaining gap, a registered client exiting non-zero while another is
   still starting, needs two faults at once and is accepted; it ends as 2.9.0 does. Exact matching
   would change the client's command line or the schema and is out of scope for this patch.
+- **Q:** After an idle period, the drain waits out the scheduler's back-off (up to `server.poll`)
+  before the signal is read. Fix or document? — **A:** Fix, in a fourth build and review cycle beyond
+  the usual three (maintainer, 2026-11-30, at review cycle 3, F1): when the autoscaling cluster or the
+  autoscaling server sees SIGUSR1 or SIGUSR2, it calls the scheduler's existing `wake()` so the signal
+  is read at once. `server.py` is not changed for this. The same delay on non-autoscaling clusters is
+  pre-existing and stays out of scope (`issues/sigusr1-drain-open-stdin.md`).
 
 ## Related materials
 
