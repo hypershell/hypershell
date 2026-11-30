@@ -162,6 +162,14 @@ in its own phase, so a different answer changes that phase, not the rest.
 - **Q:** Is R7's bound per task or per client? — **A:** Per client: a client runs what it holds and
   has staged on its task threads, so the bound is the largest sum over one client, as R7 now reads
   (foreman, 2026-11-29, at review cycle 1, F2).
+- **Q:** How does the hold tell a client still starting from one that registered and left, when a
+  launched process cannot be matched to its registration? — **A:** By discounting failed exits
+  (maintainer, 2026-11-30, at review cycle 2, F1): the hold applies only while a launched process is
+  still running and the server's registrations are fewer than the launches less those that exited
+  non-zero. A launch that never started exits non-zero and stops counting; a client that drained
+  exits 0 and still counts. The remaining gap, a registered client exiting non-zero while another is
+  still starting, needs two faults at once and is accepted; it ends as 2.9.0 does. Exact matching
+  would change the client's command line or the schema and is out of scope for this patch.
 
 ## Related materials
 
