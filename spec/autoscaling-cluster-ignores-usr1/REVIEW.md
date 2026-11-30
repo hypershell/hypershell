@@ -131,3 +131,65 @@ Unmapped changes: none.
 
 - **Triggered:** F1 is CONFIRMED in `cluster/remote.py` (high-blast-radius core). This is cycle 2 of
   ≤3; a remediation would be reviewed in the last cycle.
+
+## Review cycle 3 — changes-requested (2026-11-30)
+
+- **Reviewed commit:** 8ae8ce0f  ·  **Mode:** fresh blind pass over the full spec-excluded diff,
+  graded against GOAL.md as amended in 195279d2 (the hold discounts failed exits).
+
+### Verification run
+
+- `tests/test_autoscale_drain.py` → 52 passed; 15 related files (autoscale, cluster, topology,
+  server state machine, zone) → 658 passed, 1 skipped; 7 relay and signal files → 221 passed.
+- `sphinx-build -W --keep-going -q -E -b html docs` → exit 0.
+- CLI probes in throwaway sites, with the signal sent after 65 s of idle (S1–S8 below), and a
+  2 s-poll control.
+- The `src`, `docs` and `tests` diff applies to tag 2.9.0; the drain tests give 52 passed there.
+
+### Requirement → evidence matrix
+
+| R | Status | Evidence |
+|---|---|---|
+| R1 | ✅ | `TestAutoScalerSignal`; no launch after the signal in S2–S4 |
+| R2 | ✅ | `TestPublisherSignal`, the late-signal publish test; no new version after the signal (S1, S5) |
+| R3 | ⚠️ F1 | cluster ✅ (S3 client left, exit right after); server after idle ❌ (S5-idle, 26.0 s) |
+| R4 | ⚠️ F1 | never-connected ✅ (S8, 1.2 s); late launch ✅; connected-then-left after idle ❌ (S4 24.6 s, S5-left 24.3 s) |
+| R5 | ✅ | rows disconnected, not evicted (S3); SIGUSR1 and SIGUSR2 tests |
+| R6 | ✅ | idle relay retired and exits 0 (S5-idle); busy relay finishes and exits 0 (S1) |
+| R7 | ⚠️ F1 | bound documented; actual drain exceeds it after idle (S2 21.2 s, S3 26.7 s) |
+| R8 | ⚠️ | 52 tests; none signals after an idle longer than the poll |
+| C1–C4, hold, failed-exit discount | ✅ | `TestHeartMonitorHold`, `TestClusterHoldsServer`, the lingering-launch and failed-launch tests |
+
+Unmapped changes: none.
+
+### Findings
+
+#### [HIGH/CONFIRMED] F1 — after an idle period the drain waits out the scheduler's back-off
+- **Where:** `src/hypershell/cluster/remote.py` `AutoScalingCluster.run_with_exceptions`,
+  `src/hypershell/cluster/topology.py` `AutoScalingServer.run_with_exceptions`; the cause is
+  `server.py` `Scheduler.load_bundle`/`back_off` (unchanged): the signal is read only between waits,
+  and an idle back-off doubles up to `server.poll` (30 s by default). The bound in
+  `docs/_include/signals.rst` has no term for it.
+- **Failure scenario:** clients are told to shut down, and the heart monitor ends, only once the
+  scheduler reads the signal. A cluster or server idle for longer than the poll at the signal (the
+  downstream case: the end of a pipeline) exits up to `server.poll` later than R3, R4 and R7 allow.
+  Every drain still ends with exit 0 and correct rows.
+- **Evidence:** S4 `hs cluster --autoscaling dynamic … -X 0`, idle 65 s → exit 0 after 24.6 s;
+  scheduler logged `Signal interrupt (SIGUSR1)` 23.3 s after the signal. S5-left / S5-idle
+  `hs server --autoscaling` with a relay → 24.3 s / 26.0 s. S3 one idle client → 26.7 s; the same
+  with `-Q 2` → 0.6 s. S2 task finished 0.65 s before the signal → 21.2 s. S8 no client ever →
+  1.2 s (unaffected). `Scheduler.wake()` already exists to end a back-off at once.
+- **Touches:** R3, R4, R7, R8.
+
+### Not graded (pre-existing)
+
+- The same back-off delay on non-autoscaling clusters: `hs cluster --forever -N 1`, idle 65 s,
+  SIGUSR1 → 26.8 s. Outside this GOAL.
+- A SIGHUP after SIGUSR1 overwrites the received signal (`core/signal.py` `handler`; log rotation then
+  resets it), against invariants §8. `handler(SIGUSR1); handler(SIGHUP)` leaves `check_signal()` at 1.
+  No end-to-end effect reproduced.
+
+### Human-gate triggers
+
+- **Triggered:** F1 is CONFIRMED in `cluster/remote.py` (high-blast-radius core), at cycle 3 of ≤3:
+  the review loop has not converged, so the next step is the maintainer's.
