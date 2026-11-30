@@ -29,17 +29,21 @@ import socket
 import sqlite3
 import subprocess
 from pathlib import Path
+from queue import Queue
+from types import SimpleNamespace
 
 # External libs
 import pytest
 from pytest import mark, MonkeyPatch
 from cmdkit.app import exit_status
+from sqlalchemy.exc import OperationalError
 
 # Internal libs
 import hypershell.core.signal
 from tests.conftest import free_port
 from tests.test_zone_autoscale import FakeProc, FakeLaunch
 from hypershell.core.dispatch import Dispatcher
+from hypershell.server import HeartMonitor, HeartbeatState
 from hypershell.core.topology import Bounds, Entry, SiteRegistry, Topology, request_text
 from hypershell.cluster import remote, watch, topology as topology_module
 from hypershell.cluster.remote import AutoScaler, AutoScalerPhase, AutoScalerState, AutoScalingCluster
@@ -208,6 +212,107 @@ def test_cluster_records_each_exit_and_warns_for_a_client_left_running(monkeypat
     assert actuator.clients == [left] and left.status is None
 
 
+# --- The server is held up for a client still starting -----------------------------------------------
+
+
+def monitor(hold=None) -> HeartMonitor:
+    """A heart monitor with no client left and scheduling over, with `hold` if given."""
+    queues = SimpleNamespace(scheduled=Queue(1), completed=Queue(1), heartbeat=Queue(), confirmed=Queue(),
+                             dispatcher=Dispatcher())
+    machine = HeartMonitor(queue=queues, evict_after=10, in_memory=True)
+    machine.startup_phase = False
+    machine.scheduler_done = True
+    if hold is not None:
+        machine.hold = hold
+    return machine
+
+
+@mark.unit
+class TestHeartMonitorHold:
+    """With no hold the heart monitor ends exactly as before; a hold keeps it from ending only while true."""
+
+    def test_without_a_hold_it_ends_once_no_client_is_left(self) -> None:
+        machine = monitor()
+        assert machine.hold is None
+        assert machine.switch_mode() is HeartbeatState.FINAL
+
+    def test_without_a_hold_the_other_modes_are_unchanged(self) -> None:
+        machine = monitor()
+        machine.startup_phase = True
+        assert machine.switch_mode() is HeartbeatState.NEXT
+        machine.startup_phase, machine.should_signal = False, True
+        assert machine.switch_mode() is HeartbeatState.SIGNAL
+        machine.should_signal, machine.scheduler_done = False, False
+        assert machine.switch_mode() in (HeartbeatState.NEXT, HeartbeatState.CHECK)
+
+    def test_a_hold_keeps_it_from_ending_only_while_true(self) -> None:
+        holding = [True]
+        machine = monitor(hold=lambda: holding[0])
+        assert machine.switch_mode() in (HeartbeatState.NEXT, HeartbeatState.CHECK)
+        holding[0] = False
+        assert machine.switch_mode() is HeartbeatState.FINAL
+
+    def test_a_hold_is_read_only_when_it_would_end(self) -> None:
+        def hold() -> bool:
+            pytest.fail('the hold was read while the heart monitor would not end')
+        machine = monitor(hold=hold)
+        machine.scheduler_done = False
+        assert machine.switch_mode() in (HeartbeatState.NEXT, HeartbeatState.CHECK)
+        machine.scheduler_done, machine.should_signal = True, True
+        assert machine.switch_mode() is HeartbeatState.SIGNAL
+
+
+def holding_cluster(monkeypatch: MonkeyPatch, *procs: FakeProc, registered: int = 0) -> AutoScalingCluster:
+    """An autoscaling cluster that launched `procs`, with `registered` clients seen by its server."""
+    cluster = AutoScalingCluster(launcher='false', bind=(ADDRESS, free_port()))
+    actuator = cluster.autoscaler.machine.actuator
+    actuator.clients, actuator.started = list(procs), len(procs)
+    monkeypatch.setattr(remote, 'client_registrations', lambda: (registered, 0))
+    return cluster
+
+
+@mark.unit
+class TestClusterHoldsServer:
+    """The cluster holds its server after the signal while a client it launched may not have registered."""
+
+    def test_the_cluster_sets_the_hold_on_its_server(self, no_signal, monkeypatch: MonkeyPatch) -> None:
+        cluster = holding_cluster(monkeypatch, FakeProc('default', 1))
+        assert cluster.server.heartmonitor.machine.hold == cluster.holds_server
+
+    def test_never_before_the_signal(self, no_signal, monkeypatch: MonkeyPatch) -> None:
+        assert not holding_cluster(monkeypatch, FakeProc('default', 1)).holds_server()
+
+    @mark.parametrize('signum', DRAIN_SIGNALS)
+    def test_while_a_launched_client_is_running_and_not_registered(self, monkeypatch: MonkeyPatch,
+                                                                  signum: int) -> None:
+        received(monkeypatch, signum)
+        first, late = FakeProc('default', 1), FakeProc('default', 2)
+        first.status = 0
+        cluster = holding_cluster(monkeypatch, first, late, registered=1)
+        assert cluster.holds_server()
+        monkeypatch.setattr(remote, 'client_registrations', lambda: (2, 0))
+        assert not cluster.holds_server()
+
+    def test_released_once_no_launched_client_is_running(self, monkeypatch: MonkeyPatch) -> None:
+        received(monkeypatch, signal.SIGUSR1)
+        late = FakeProc('default', 2)
+        cluster = holding_cluster(monkeypatch, late, registered=0)
+        assert cluster.holds_server()
+        late.status = 7  # It exited without registering.
+        assert not cluster.holds_server()
+
+    def test_a_locked_database_holds_until_the_next_read(self, monkeypatch: MonkeyPatch) -> None:
+        received(monkeypatch, signal.SIGUSR1)
+        cluster = holding_cluster(monkeypatch, FakeProc('default', 1))
+        locked = OperationalError('SELECT', {}, sqlite3.OperationalError('database is locked'))
+        monkeypatch.setattr(remote, 'client_registrations', lambda: (_ for _ in ()).throw(locked))
+        assert cluster.holds_server()
+        failed = OperationalError('SELECT', {}, sqlite3.OperationalError('no such table: client'))
+        monkeypatch.setattr(remote, 'client_registrations', lambda: (_ for _ in ()).throw(failed))
+        with pytest.raises(OperationalError):
+            cluster.holds_server()
+
+
 # --- The process ends ---------------------------------------------------------------------------------
 
 
@@ -363,6 +468,132 @@ def test_cluster_whose_client_left_before_the_signal_exits(temp_site: Path) -> N
     assert len(re.findall(r'Autoscale adding client', log_text)) == 1, log_text[-4000:]
     [(_, _, evicted)] = client_rows(site)
     assert not evicted
+
+
+# --- A client still starting at the signal, after another has connected ------------------------------
+
+
+LATE_WRAPPER: Final[str] = """\
+#!/bin/sh
+# Launch number LATE_FROM and later wait LATE_DELAY seconds first (or exit 7 without starting, with
+# LATE_FAIL); every launch's number and exit status is recorded in LATE_DIR.
+mkdir -p "$LATE_DIR"
+n=$(ls "$LATE_DIR" | grep -c '^launch[.]')
+n=$((n + 1))
+touch "$LATE_DIR/launch.$n"
+if [ "$n" -ge "$LATE_FROM" ]; then
+  sleep "$LATE_DELAY"
+  if [ -n "${LATE_FAIL:-}" ]; then
+    echo "$n 7" > "$LATE_DIR/exit.$n"
+    exit 7
+  fi
+fi
+"$@"
+rc=$?
+echo "$n $rc" > "$LATE_DIR/exit.$n"
+exit $rc
+"""
+"""Launcher wrapper that delays (or fails) every launch from the LATE_FROM-th on, and records each exit."""
+
+LATE_DELAY: Final[float] = 10
+"""Seconds the late launch waits before its client starts (the reviewer's repro)."""
+
+
+def start_late_cluster(site: Path, delay: float, *args: str, fail: bool = False) -> Tuple[subprocess.Popen, Path]:
+    """Start an autoscaling `hs cluster` in `site` whose second and later launches wait `delay` seconds first."""
+    wrapper = site / 'late.sh'
+    wrapper.write_text(LATE_WRAPPER)
+    log_path = site / f'cluster-{time.monotonic_ns()}.log'
+    env = {**hs_env(), 'LATE_DIR': str(site / 'launches'), 'LATE_FROM': '2', 'LATE_DELAY': f'{delay:g}',
+           'LATE_FAIL': '1' if fail else ''}
+    argv = [HS, 'cluster', '--autoscaling', 'dynamic', '-P', '1', '--launcher', f'sh {wrapper}',
+            '--no-tls', '-H', ADDRESS, '-p', str(free_port()), *args]
+    with open(log_path, mode='w') as stream:
+        proc = subprocess.Popen(argv, cwd=site, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                start_new_session=True)
+    return proc, log_path
+
+
+def launch_exits(site: Path) -> Dict[int, int]:
+    """The exit status the wrapper recorded for each launch, by launch number."""
+    exits = {}
+    for path in (site / 'launches').glob('exit.*'):
+        number, status = path.read_text().split()
+        exits[int(number)] = int(status)
+    return exits
+
+
+def launches(log_text: str) -> List[str]:
+    """The pid of every client the cluster launched, in launch order."""
+    return re.findall(r'Autoscale adding client \((\d+), zone: default\)', log_text)
+
+
+@mark.integration
+def test_cluster_holds_its_server_for_a_client_still_starting(temp_site: Path) -> None:
+    """The first client idled out; the second is still starting at the signal: it registers, drains, and exits 0."""
+    site = Path(temp_site)
+    proc, log_path = start_late_cluster(site, LATE_DELAY, '-I', '1', '-X', '1', '-Y', '1', '-T', '2')
+    try:
+        assert until(lambda: len(launches(log_path.read_text())) == 2), log_path.read_text()[-4000:]
+        assert until(lambda: launch_exits(site).get(1) is not None), log_path.read_text()[-4000:]
+        assert 2 not in launch_exits(site)
+        status, elapsed = signal_and_wait(proc, signal.SIGUSR1, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= LATE_DELAY + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert len(launches(log_text)) == 2, log_text[-4000:]
+    assert launch_exits(site) == {1: 0, 2: 0}, log_text[-4000:]
+    assert 'still running after' not in log_text and 'exited with status' not in log_text
+    rows = client_rows(site)
+    assert len(rows) == 2 and all(disconnected_at is not None and not evicted
+                                  for _, disconnected_at, evicted in rows), rows
+
+
+@mark.integration
+def test_cluster_holds_its_server_for_a_client_starting_beside_a_busy_one(temp_site: Path) -> None:
+    """One client runs a task at the signal and a second is still starting: both drain and exit 0, as does the cluster."""
+    site = Path(temp_site)
+    proc, log_path = start_late_cluster(site, LATE_DELAY, '-I', '1', '-X', '2', '-Y', '2')
+    try:
+        hs(site, 'submit', 'sleep', '4')
+        assert until(lambda: len(launches(log_path.read_text())) == 2), log_path.read_text()[-4000:]
+        assert until(lambda: len(client_rows(site)) == 1), log_path.read_text()[-4000:]
+        assert until(lambda: hs(site, 'list', '-w', 'start_time != null', '--count').strip() == '1')
+        status, elapsed = signal_and_wait(proc, signal.SIGUSR1, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= LATE_DELAY + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert launch_exits(site) == {1: 0, 2: 0}, log_text[-4000:]
+    rows = client_rows(site)
+    assert len(rows) == 2 and all(disconnected_at is not None and not evicted
+                                  for _, disconnected_at, evicted in rows), rows
+    assert hs(site, 'list', '-S', '--count').strip() == '1'
+
+
+@mark.integration
+def test_cluster_releases_its_server_when_the_late_client_never_starts(temp_site: Path) -> None:
+    """A client still starting at the signal exits without registering: the hold ends and the cluster exits 0."""
+    site = Path(temp_site)
+    delay = 4
+    proc, log_path = start_late_cluster(site, delay, '-I', '1', '-X', '1', '-Y', '1', '-T', '2', fail=True)
+    try:
+        assert until(lambda: len(launches(log_path.read_text())) == 2), log_path.read_text()[-4000:]
+        assert until(lambda: launch_exits(site).get(1) is not None), log_path.read_text()[-4000:]
+        status, elapsed = signal_and_wait(proc, signal.SIGUSR1, log_path)
+    finally:
+        kill_group(proc)
+    log_text = log_path.read_text()
+    assert status == exit_status.success, log_text[-4000:]
+    assert elapsed <= delay + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + log_text[-4000:]
+    assert launch_exits(site) == {1: 0, 2: 7}, log_text[-4000:]
+    late = launches(log_text)[1]
+    assert f'Autoscale client ({late}, zone: default) exited with status 7' in log_text
+    [(_, disconnected_at, evicted)] = client_rows(site)
+    assert disconnected_at is not None and not evicted
 
 
 # --- The autoscaling server ---------------------------------------------------------------------------

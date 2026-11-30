@@ -272,6 +272,7 @@ class LaunchActuator:
 
     `clients` is the flat list of started processes that have not yet been cleaned, every zone
     together. It may be assigned; a process the actuator did not start counts in the own zone.
+    `started` counts every process the actuator started, cleaned or not.
     """
 
     launch: ClientLaunch
@@ -287,6 +288,7 @@ class LaunchActuator:
         self.launches: Dict[str, ClientLaunch] = {self.own.id: launch}
         self.described: Set[str] = set()
         self._clients: List[Popen] = []
+        self.started = 0
         self.zones: Dict[int, str] = {}
         self.names: Dict[str, str] = {self.own.id: self.own.name}
 
@@ -335,6 +337,7 @@ class LaunchActuator:
         proc = self.launch_of(zone).start(stdout=sys.stdout, stderr=sys.stderr, bufsize=0, universal_newlines=True)
         log.info(f'Autoscale adding client ({proc.pid}, zone: {zone.name})')
         self._clients.append(proc)
+        self.started += 1
         self.zones[id(proc)] = zone.id
         self.names[zone.id] = zone.name
         return proc

@@ -1083,6 +1083,7 @@ class AutoScalingCluster(Thread):
                                            own_zone=own, launch_for=launch_for, attempts=max_retries + 1,
                                            eager=eager, registered=registered, scheduler_group=scheduler_group,
                                            failed_launches=failed_launches, registrations=client_registrations)
+        self.server.heartmonitor.machine.hold = self.holds_server
         super().__init__(name='hypershell-cluster')
 
     def run_with_exceptions(self: AutoScalingCluster) -> None:
@@ -1096,9 +1097,10 @@ class AutoScalingCluster(Thread):
         SIGUSR1 or SIGUSR2 leaves the server to drain its clients and end. A server no client ever
         connected to would wait for its first one, so once the signal is seen and no client this
         cluster launched is still running, it is stopped outright: nothing was ever staged, so nothing
-        is lost. After a drain, the clients this cluster launched are waited on, up to
-        `LAUNCHED_EXIT_WAIT` seconds in all, and never terminated: one still running then is warned
-        about by pid and left.
+        is lost. A server whose clients have all left is held up while a client this cluster launched
+        may still be starting (see `holds_server`). After a drain, the clients this cluster launched
+        are waited on, up to `LAUNCHED_EXIT_WAIT` seconds in all, and never terminated: one still
+        running then is warned about by pid and left.
         """
         self.server.start()
         self.server.wait_scheduling()  # NOTE: clients never idle while a task file is read
@@ -1135,6 +1137,29 @@ class AutoScalingCluster(Thread):
             return False
         machine.clean()
         return not machine.clients and self.server.heartmonitor.machine.startup_phase
+
+    def holds_server(self: AutoScalingCluster) -> bool:
+        """
+        True after SIGUSR1 or SIGUSR2 while a client this cluster launched is still running and may not have registered.
+
+        The server's heart monitor reads this before it ends with no client left, so a client still
+        starting at the signal finds the server, is told to shut down, and exits 0. A launched client
+        is taken to have registered once the server has seen as many clients as this cluster launched;
+        one that exits without registering no longer holds the server. Read on the heart monitor's
+        thread; a database found locked holds the server until the next read.
+        """
+        if check_signal() not in (SIGUSR1, SIGUSR2):
+            return False
+        actuator = self.autoscaler.machine.actuator
+        if not any(proc.poll() is None for proc in list(actuator.clients)):
+            return False
+        try:
+            ever, _ = client_registrations()
+        except Exception as error:
+            if not database_locked(error):
+                raise
+            return True
+        return ever < actuator.started
 
     def wait_launched(self: AutoScalingCluster) -> None:
         """Wait for the launched clients still running to exit, recording each exit; warn for any left running."""

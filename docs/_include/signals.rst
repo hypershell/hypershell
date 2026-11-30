@@ -9,19 +9,22 @@
     sites (``hs server --autoscaling``) publishes no new client targets to its
     relays. The clients and relays connected finish the tasks they hold and
     those already staged for them, and disconnect; a relay holding no site
-    client is told it is retired, and ends as a retired relay does. The cluster
-    waits a few seconds for the client processes it launched to exit, and the
-    process exits with status 0, also when no client or relay ever connected.
+    client is told it is retired, and ends as a retired relay does. A client
+    the cluster launched before the signal and still starting is waited for: it
+    connects, is told to shut down, and exits. The cluster waits a few seconds
+    for the client processes it launched to exit, and the process exits with
+    status 0, also when no client or relay ever connected.
 
     The time this takes is bounded by the work handed out before the signal:
-    the longest remaining run of a task already held or staged (capped by its
-    walltime, ``-W``, when one is set), plus the start-up of a client launched
-    before the signal and not yet connected (including its ``--delay-start``),
-    plus one eviction period (``server.evict``) for a client or relay that
-    stops beating, plus one relay heartbeat period (``relay.heartrate``) for an
-    idle relay to learn it is retired, plus a few seconds to exit. A caller
-    that needs a hard limit sends ``SIGUSR1``, waits its own grace period, and
-    then sends ``SIGTERM``.
+    the longest remaining work of any one client, which is the sum of the
+    remaining runs of the tasks it holds and has staged, run on its task
+    threads (each capped by its walltime, ``-W``, when one is set), plus the
+    start-up of a client launched before the signal and not yet connected
+    (including its ``--delay-start``), plus one eviction period
+    (``server.evict``) for a client or relay that stops beating, plus one relay
+    heartbeat period (``relay.heartrate``) for an idle relay to learn it is
+    retired, plus a few seconds to exit. A caller that needs a hard limit sends
+    ``SIGUSR1``, waits its own grace period, and then sends ``SIGTERM``.
 
     .. versionchanged:: 2.9.1
        An autoscaling cluster or server exits once its clients and relays have

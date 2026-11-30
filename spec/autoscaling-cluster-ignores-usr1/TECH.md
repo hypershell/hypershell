@@ -3,7 +3,7 @@ slug: autoscaling-cluster-ignores-usr1
 title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
-status: blocked
+status: in_review
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
 current_phase: done
@@ -30,6 +30,8 @@ phases:
   status: done
   satisfies:
   - R4
+  - R5
+  - R7
   - R8
   depends_on:
   - P1
@@ -37,6 +39,7 @@ phases:
   hammerable: false
   hill: uphill
   verify: uv run pytest -v tests/test_autoscale_drain.py tests/test_autoscale_failed_launches.py
+    tests/test_server_fsm.py
 - id: P3
   name: 'Autoscaling server: stop publishing on the signal, join the server, end with
     no relay'
@@ -95,6 +98,8 @@ the bound is C4. A ruling other than the GOAL's proposal amends that phase here 
 **Cherry-pick to 2.9.1.** This branch is cherry-picked onto `master` (tag `2.9.0`). Keep every edit
 inside the regions PLAN §4 names as unchanged since `2.9.0`; do not touch the `output` parameter
 lines of `cluster/remote.py`, and put new tests in the new file `tests/test_autoscale_drain.py`.
+Review cycle 1 adds `server.py` (the hold) and `cluster/launch.py` (a launch counter); both hunks
+apply to `2.9.0` (checked against a `git archive 2.9.0` tree).
 
 ## Frontmatter field reference
 
@@ -163,6 +168,12 @@ once the client has drained and its process has exited (PLAN 2.1, 2.2).
     tasks completed): exit 0, **1.9 s** from SIGUSR1 to exit; the client row has `disconnected_at`
     and `evicted = 0`; the log shows `Autoscale stop (SIGUSR1: launching no more clients)` and
     `Autoscale client disconnected (<pid>)`.
+- **Review cycle 1, F2 remediation (2026-11-29):**
+  - [x] `docs/_include/signals.rst`: the bound's first term is the longest remaining work of any one
+        client, the sum of the tasks it holds and has staged, each capped by `-W`, as amended R7
+        reads (REVIEW F2). The other terms are kept.
+  - Measured: `-b 5 -N 1`, five `sleep 4`, SIGUSR1 1.5 s into the first: exit 0 after **18.8 s**,
+    inside the restated bound (20 s of held work plus the allowance); the old text said ~14 s.
 
 ## Phase P2 — Autoscaling cluster with no client connected ends on the signal (C2)
 **Satisfies:** R4 (cluster), R8 (cluster with none connected) · **Depends on:** P1
@@ -188,6 +199,45 @@ still running, stops its server and exits 0 (PLAN 2.3).
     for an autoscaler that ended for another reason before the signal arrived.
   - CLI drive (research 01 probe 2, `-I 0`, no task): exit 0, **2.5 s** from SIGUSR1 to exit, the
     log shows `No client ever connected - stopping server`.
+- **Review cycle 1, F1 remediation (2026-11-29)** — a client launched before the signal and still
+  starting was abandoned once another client had connected and left (REVIEW F1; maintainer's ruling
+  in GOAL *Clarifications*: a minimal hold in `server.py`).
+  - [x] `server.py`: `HeartMonitor.hold`, a callable, `None` by default; `switch_mode` does not go to
+        FINAL for want of clients while it returns true. It is read only on that branch, so with no
+        hold every mode is exactly as before (diff: 2 lines added, 1 changed).
+  - [x] `cluster/launch.py`: `LaunchActuator.started` counts every process it started, cleaned or not.
+  - [x] `cluster/remote.py`: `AutoScalingCluster` sets `holds_server` as the hold at construction.
+        It is false until the process has received SIGUSR1 or SIGUSR2 (so the relay's site cluster,
+        whose drain never sets the signal, is untouched), and false once no launched process is
+        running; otherwise it is true while the server has seen fewer clients
+        (`client_registrations()`, rows stamped with this process's id) than the cluster started.
+        A database found locked holds until the next read; any other error is raised.
+  - [x] `docs/_include/signals.rst`: one sentence that a client still starting is waited for.
+  - [x] Tests: unit, the heart monitor with no hold ends and switches as before, a hold keeps it
+        from ending only while true and is read only on that branch, and the predicate's cases;
+        integration (launcher wrapper delaying launch 2): the reviewer's repro (first client idled
+        out, second 10 s late), a busy client beside a late one (`-X 2 -Y 2`), and a late launch
+        that exits 7 without registering (the hold releases, the cluster exits 0).
+- **As built (F1):**
+  - The hold is installed up front, not after the signal: the server's scheduler can end and its
+    heart monitor reach FINAL before the cluster thread sees the autoscaler stop, so a hold set
+    later would race. The predicate reads the signal itself.
+  - "Registered" is a count, not per process: a launched process cannot be matched to its client's
+    id. A client launched by this cluster is taken to have registered once registrations reach
+    the number started; the cluster's key is a fresh random secret, so no outside client counts.
+    The conservative side is kept: while some launched process may not have registered and is
+    running, the server is held, at most until that process exits.
+  - The late client registers on its first heartbeat, its first request is answered with the
+    shutdown (dispatch already finishing), it disconnects, and the heart monitor ends at its next
+    turn. A late process that exits without registering releases the hold within one heartbeat
+    read (`DEFAULT_REMOTE_TIMEOUT`, 2 s).
+  - `hs server --autoscaling` needs no hold: the server launches no relay, so it has no relay
+    "launched and not yet registered" to wait for; a relay started by someone else reconnects with
+    backoff and is outside the drain. Relay site clients are held by their relay's registration.
+  - Measured (probe, signal → exit): reviewer repro (`-I 1 -X 1 -Y 1 -P 1 -T 2`, launch 2 delayed
+    10 s, SIGUSR1 ~1 s after it): **10.7 s**, exit 0, late client exit 0, both rows disconnected,
+    not evicted. Busy + late (`-X 2 -Y 2`, one `sleep 4`): **11.1 s**, both clients exit 0, the task
+    succeeded. Integration tests: 15.3 s, 13.6 s and 10.0 s wall each.
 
 ## Phase P3 — Autoscaling server: stop publishing on the signal, join the server, end with no relay
 **Satisfies:** R2, R3, R4 (server), R7 (server part), R8 (server) · **Depends on:** P2

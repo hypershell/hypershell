@@ -857,6 +857,7 @@ class HeartMonitor(StateMachine):
     startup_phase: bool = True  # should not halt until at least one client
     scheduler_done: bool = False  # set by parent thread when scheduling is over
     should_signal: bool = False  # set by parent thread to signal clients
+    hold: Optional[Callable[[], bool]] = None  # set by parent thread: while true, never end for want of clients
     latest_heartbeat: Heartbeat = None
     latest_received: float = None
 
@@ -1042,7 +1043,7 @@ class HeartMonitor(StateMachine):
             return HeartbeatState.NEXT
         if self.should_signal:
             return HeartbeatState.SIGNAL
-        if not self.beats and self.scheduler_done:
+        if not self.beats and self.scheduler_done and not (self.hold is not None and self.hold()):
             return HeartbeatState.FINAL
         now = datetime.now().astimezone()
         if (now - self.last_check) > self.wait_check:
