@@ -193,3 +193,62 @@ Unmapped changes: none.
 
 - **Triggered:** F1 is CONFIRMED in `cluster/remote.py` (high-blast-radius core), at cycle 3 of ≤3:
   the review loop has not converged, so the next step is the maintainer's.
+
+## Review cycle 4 — changes-requested (2026-11-30)
+
+- **Reviewed commit:** a0fb38f7  ·  **Mode:** fresh blind pass over the full spec-excluded diff,
+  graded against GOAL.md as amended in c6730628 (wake the scheduler on the signal). A fourth cycle,
+  authorized by the maintainer at cycle 3.
+
+### Verification run
+
+- `tests/test_autoscale_drain.py` → 65 passed (and 65 on 2.9.0 with the patch applied); 24 related
+  files plus `tests/cluster` → 988 passed, 1 skipped.
+- `sphinx-build -W --keep-going -q -E -b html docs` → exit 0.
+- CLI probes at the default 30 s poll after 40 s idle (cluster with an idle client 1.3 s, client
+  left 1.4 s, no client 2.1 s, server with idle site client 3.0 s); busy, delayed, failing and
+  lingering launchers; SIGUSR1 and SIGUSR2; two sites; a two-zone relay; an evicted client.
+
+### Requirement → evidence matrix
+
+| R | Status | Evidence |
+|---|---|---|
+| R1 | ✅ | no launch after "Autoscale stop" in any probe |
+| R2 | ✅ | 0 `Topology … published` after the stop across 5 server logs |
+| R3 | ✅ | 1.3–3.0 s after 40 s idle; lingering launcher 5.7 s (C3) |
+| R4 | ✅ | no client 2.1 s; failing launcher 2.1 s with staged tasks reverted; delayed launch waited for |
+| R5 | ✅ | rows disconnected, not evicted; client exit 0 |
+| R6 | ⚠️ F1 | idle relay retired (11.5 s), busy relay drains (20.1 s), two sites and two zones exit 0 |
+| R7 | ⚠️ F2 | bounds hold (18.6 s, 25.1 s, 11.5 s); the docs name a key that does not exist |
+| R8 | ✅ | 65 tests, all tagged |
+| C1–C4, hold, failed-exit discount, scheduler wake | ✅ | as above |
+
+Unmapped changes: none.
+
+### Findings
+
+#### [MEDIUM/CONFIRMED] F1 — a relay whose site client is still starting is retired as idle
+- **Where:** `src/hypershell/cluster/topology.py` `idle_identities` and `TopologyPublisher.drain`.
+- **Failure scenario:** a relay reports its site clients on its heartbeat, and launches right after
+  the topology read that follows a beat, so a launch from zero is seen by the server only on the next
+  beat, up to one `relay.upstream.heartrate` (10 s) later. A signal inside that window names the
+  relay retired; the relay stops its site server and SIGTERMs the site client it launched before the
+  signal, and the staged task is reverted, not run. The cluster side waits for such a client (the
+  hold); the relay side kills it.
+- **Evidence:** `hs server --autoscaling -P 2`, `hs relay -N 1 --launcher 'sh wrap.sh'` (wrapper sleeps
+  20 s, then execs the client), `hs submit sleep 2`, SIGUSR1 3 s after `Autoscale adding client`:
+  server exit 0 in 10.1 s, `retired … (no site client while the server drains)`, `Reverted 1 staged
+  tasks never delivered`, `completed: 0 incomplete: 1`; relay `Terminating site client`, the wrapper
+  never exits. Control, signalled 14 s after the launch: not retired, task completes, wrapper rc 0.
+- **Touches:** R6.
+
+#### [LOW/CONFIRMED] F2 — the drain bound names `relay.heartrate`, which is not a key
+- **Where:** `docs/_include/signals.rst:25` (and GOAL R7's shorthand).
+- **Evidence:** `hs config get relay.heartrate` → exit 3, not found; `hs config get
+  relay.upstream.heartrate` → `10`.
+- **Touches:** R7.
+
+### Human-gate triggers
+
+- Not triggered by file (`topology.py` and docs are outside the core list), but the loop has run past
+  its bound (cycle 4 of the maintainer's authorized 4): the next step is the maintainer's.
