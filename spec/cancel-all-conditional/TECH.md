@@ -3,7 +3,7 @@ slug: cancel-all-conditional
 title: Task.cancel_all leaves a completed task as it is
 kind: fix
 appetite: small
-status: in_review
+status: done
 branch: fix/cancel-all-conditional
 base: develop
 current_phase: done
