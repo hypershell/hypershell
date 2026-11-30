@@ -1744,27 +1744,42 @@ class Task(Entity):
 
     @classmethod
     def cancel_all(cls: Type[Task], ids: List[str]) -> List[str]:
-        """Cancel all tasks identified by `ids`, in one transaction; return the ids cancelled.
+        """Cancel the tasks in `ids` that are not yet complete, in one transaction; return the ids cancelled.
 
-        Each row is one UPDATE by `id`, whatever state it is in. A row that is gone raises
-        `StaleDataError` and nothing of the call is committed. A row that matched nothing but
-        still exists was missed because the write waited on another transaction's row lock, and
-        the cancel is re-run, at most `CONTENDED_RERUNS` times; a row still not cancelled after
-        that is logged as a warning, left as it is, and left out of the ids returned, so a caller
-        can compare them with `ids`.
+        Each row is one UPDATE by `id` that matches only while the row has no `completion_time`,
+        so the check and the write are one statement: a task that has completed (succeeded,
+        failed, or already cancelled), before the call or in a transaction the cancel waited on,
+        is left as it is. A row that is gone raises `StaleDataError` and nothing of the call is
+        committed. A row that matched nothing but is still not complete was missed because the
+        write waited on another transaction's row lock, and the cancel is re-run, at most
+        `CONTENDED_RERUNS` times; a row still not cancelled after that is logged as a warning and
+        left as it is.
+
+        Returns the ids cancelled by this call, in the order given, so its length is the count.
+        An id left out was either complete (its row now reads complete) or missed under
+        contention at the bound (its row still reads unfinished, a warning names it, and
+        cancelling it again is safe). A caller that relies on a completed task being left as it
+        is requires HyperShell 2.9.1 or later in the 2.9 series, or 2.10.0a2 or later; earlier
+        releases, 2.10.0a1 among them, overwrote it.
         """
         # NOTE: completion_time is set so the task is terminal - otherwise it reads as
         # "interrupted" (scheduled but incomplete) and gets reverted/re-run on restart.
         now = datetime.now().astimezone()
         cancelled = cls.__write_rows(ids, {'schedule_time': now, 'completion_time': now, 'exit_status': CANCEL_STATUS},
-                                     'cancel', 'task not cancelled', prefix='c_')
+                                     'cancel', 'task not cancelled', pending=True, strict=True, prefix='c_')
         for id in cancelled:
             log.trace(f'Cancelled task ({id})')
         return cancelled
 
     @classmethod
     def cancel(cls: Type[Task], id: str) -> bool:
-        """Cancel single task by `id`; return whether it was cancelled (see `cancel_all`)."""
+        """Cancel the task `id` unless it is complete; return True only if this call cancelled it.
+
+        False for a task already complete (succeeded, failed, or cancelled), or one not cancelled
+        under contention at the bound (see `cancel_all`). A caller that relies on a completed task
+        being left as it is requires HyperShell 2.9.1 or later in the 2.9 series, or 2.10.0a2 or
+        later.
+        """
         return cls.cancel_all([id, ]) == [id, ]
 
     @classmethod

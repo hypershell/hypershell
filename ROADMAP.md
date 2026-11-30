@@ -416,7 +416,7 @@ affected: its filter is part of the UPDATE.
 *Target: 2.9.x · Horizon: right after 2.10.0a1, released as 2.9.1 (maintainer, 2026-11-29) ·
 Depends on: — · Refs: prerequisite for the submitter lease (Part V); `hypershell/hypershell-nextflow`
 (`DESIGN.md` item 7; its Part II waits on a release carrying this)*
-**Seed:** [`issues/cancel-all-conditional.md`](issues/cancel-all-conditional.md) · *status: unshaped*
+**Seed:** [`issues/cancel-all-conditional.md`](issues/cancel-all-conditional.md) · *status: adopted:cancel-all-conditional*
 
 ## A task whose confirmation has not landed is invisible to orphan recovery
 
