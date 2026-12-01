@@ -14,7 +14,9 @@ the topology on the server's dispatcher whenever the plan changes; relays fetch 
 from there. It also names, at every check, the identities of each relay a newer relay at its site
 has superseded, so that relay retires, and of each relay that says it is retiring: such a relay
 never holds a site and never causes another to be retired. :class:`AutoScalingServer` runs it beside
-a server in forever mode.
+a server in forever mode. Once the server drains on SIGUSR1 or SIGUSR2, the publisher plans nothing
+more and names every relay whose heartbeat since then still reports no site client as retired, so it
+ends too (see `idle_identities`).
 """
 
 
@@ -32,7 +34,8 @@ from dataclasses import dataclass, replace
 # Internal libs
 from hypershell.core.config import config, blame, ConfigurationError, PARAM_UNSET
 from hypershell.core.fsm import State, StateMachine
-from hypershell.core.thread import Thread, join_waking
+from hypershell.core.thread import Thread, join_waking, WAKE_INTERVAL
+from hypershell.core.signal import check_signal, SIGUSR1, SIGUSR2, SIGNAL_MAP
 from hypershell.core.tls import TLSConfig
 from hypershell.core.logging import Logger, INSTANCE
 from hypershell.core.dispatch import Dispatcher
@@ -45,7 +48,7 @@ from hypershell.server import (ServerThread, DEFAULT_BIND, DEFAULT_PORT, DEFAULT
 # Public interface
 __all__ = ['Distribution', 'parse_distribution', 'parse_sites',
            'SiteZone', 'SiteView', 'Duplicate', 'site_views', 'plan_sites', 'entries', 'retiring_instances',
-           'retired_identities',
+           'retired_identities', 'idle_identities', 'DRAIN_INTERVAL',
            'TopologyPublisherState', 'TopologyPublisher', 'TopologyPublisherThread', 'AutoScalingServer',
            'serve_with_sites']
 
@@ -220,6 +223,28 @@ def retired_identities(records: Iterable[SiteRecord]) -> FrozenSet[str]:
                      if record.instance is not None and (record.site, record.instance) in older)
 
 
+def idle_identities(records: Iterable[SiteRecord], after: int = 0) -> FrozenSet[str]:
+    """
+    The identities of every relay that advertises no site client, on a beat after `after`, under any of its identities.
+
+    A relay is one instance at one site: it is idle only when every identity of it advertises no
+    launched client on a beat numbered above `after` (its `beat`, as the registry numbered it), and
+    then every one of its identities is named, never part of them (the relay reads itself retired
+    when any identity it asks for is). A record that advertises no instance key stands alone.
+
+    A relay launches its site clients after the topology read that follows a beat, so a client it
+    launched before a given moment is reported on its first beat after it; a beat before that moment
+    may predate the launch, and is never taken as evidence.
+    """
+    relays: Dict[Tuple[str, str], List[SiteRecord]] = {}
+    for record in records:
+        key = record.instance if record.instance is not None else f'identity:{record.identity}'
+        relays.setdefault((record.site, key), []).append(record)
+    return frozenset(record.identity for group in relays.values()
+                     if all(record.clients == 0 and record.beat > after for record in group)
+                     for record in group)
+
+
 def _preference(sites: Sequence[SiteView], order: Sequence[str]) -> List[SiteView]:
     """Sites in preference order: those listed in `order` as listed, then the rest by rank."""
     listed = {name: place for place, name in enumerate(order)}
@@ -298,8 +323,13 @@ class TopologyPublisherState(State, Enum):
     WAIT = 1
     CHECK = 2
     PUBLISH = 3
+    DRAIN = 6
     FINAL = 4
     HALT = 5
+
+
+DRAIN_INTERVAL: float = 1.0
+"""Seconds between passes of a draining publisher over the relays' advertisements."""
 
 
 class TopologyPublisher(StateMachine):
@@ -314,6 +344,19 @@ class TopologyPublisher(StateMachine):
     server planned again, and the identities of every superseded relay, so it can retire. Neither
     makes a new version. The publisher never launches or terminates a client and never ends by
     itself.
+
+    On SIGUSR1 or SIGUSR2 (its wait and its check read the signal first, and a new version is never
+    published without reading it again) it sets `signalled`, keeps the registry's count of beats at
+    that moment (`drained_after`), and drains: it plans nothing more and publishes no new entries,
+    and every `DRAIN_INTERVAL` seconds it names as retired every relay whose beat since that moment
+    still reports no site client (see `idle_identities`), under the same version, entries and
+    checks. A relay with no site client never asks for work, so it would never hear that the server
+    is draining; read as retired it ends by its own retirement. A beat from before the signal is not
+    enough: a relay launches site clients after the topology read that follows a beat, so a client
+    it launched just before the signal is reported only on its next beat, and is drained, not
+    ended with its relay. A relay with site clients asks, is told to shut down once its staged tasks
+    are served, and is retired only if it is idle first. The signal is never reset; the drain ends
+    only when the machine is halted.
     """
 
     dispatcher: Dispatcher
@@ -338,6 +381,8 @@ class TopologyPublisher(StateMachine):
     noted: Set[Tuple[str, str]]
     last_check: datetime
     wait_check: timedelta
+    signalled: bool = False
+    drained_after: int = 0
 
     state: TopologyPublisherState = TopologyPublisherState.START
     states = TopologyPublisherState
@@ -388,6 +433,7 @@ class TopologyPublisher(StateMachine):
             TopologyPublisherState.WAIT: self.wait,
             TopologyPublisherState.CHECK: self.check,
             TopologyPublisherState.PUBLISH: self.publish,
+            TopologyPublisherState.DRAIN: self.drain,
             TopologyPublisherState.FINAL: self.finalize,
         }
 
@@ -398,8 +444,23 @@ class TopologyPublisher(StateMachine):
                  f'distribution: {self.distribution.name.lower()}{order})')
         return TopologyPublisherState.CHECK
 
+    def stop_signalled(self: TopologyPublisher) -> bool:
+        """
+        True once SIGUSR1 or SIGUSR2 has been received.
+
+        The first time, `signalled` is set and logged, and `drained_after` keeps the registry's count
+        of beats: every beat recorded from then on was received after the signal.
+        """
+        if not self.signalled and check_signal() in (SIGUSR1, SIGUSR2):
+            self.drained_after = self.registry.beats
+            self.signalled = True
+            log.info(f'Autoscale stop ({SIGNAL_MAP[check_signal()]}: publishing no new targets)')
+        return self.signalled
+
     def wait(self: TopologyPublisher) -> TopologyPublisherState:
         """Wait for the period, a second at a time."""
+        if self.stop_signalled():
+            return TopologyPublisherState.DRAIN
         waited = datetime.now() - self.last_check
         if waited > self.wait_check:
             return TopologyPublisherState.CHECK
@@ -418,6 +479,8 @@ class TopologyPublisher(StateMachine):
 
         The retired identities are taken from the same snapshot as the plan and go with either.
         """
+        if self.stop_signalled():
+            return TopologyPublisherState.DRAIN
         self.last_check = datetime.now()
         group = self.current_group()
         loads = read_zone_loads(group, self.knobs, own=None, discover=True,
@@ -442,7 +505,10 @@ class TopologyPublisher(StateMachine):
         return TopologyPublisherState.WAIT
 
     def publish(self: TopologyPublisher) -> TopologyPublisherState:
-        """Publish the pending entries under the next version."""
+        """Publish the pending entries under the next version, unless the signal came during the check: then drain."""
+        if self.stop_signalled():
+            self.pending = None
+            return TopologyPublisherState.DRAIN
         self.count += 1
         version = f'{INSTANCE}:{self.count}'
         self.topology = Topology(version, dict(self.pending), checks=self.checks, retired=self.retired)
@@ -454,6 +520,37 @@ class TopologyPublisher(StateMachine):
                 log.info(f'Topology {version} (site: {view.name}, zone: {sz.zone.name}, '
                          f'target: {self.targets.get(view.name, {}).get(zone, 0)}, launched: {sz.running})')
         return TopologyPublisherState.WAIT
+
+    def drain(self: TopologyPublisher) -> TopologyPublisherState:
+        """
+        Name as retired every relay whose beat since the signal reports no site client, then wait a pass.
+
+        A relay last heard before the signal is not named until its next beat, which reports any site
+        client it launched before the signal. The topology is published again only when the retired
+        identities grow, under the same version, entries and checks; an identity once named stays
+        named. Nothing is published before the server's first topology.
+        """
+        published = self.dispatcher.published
+        if published is not None:
+            records = self.registry.snapshot()
+            retired = (self.retired | published.retired | retired_identities(records)
+                       | idle_identities(records, after=self.drained_after))
+            self.note_idle(records, retired - self.retired - published.retired)
+            if retired != published.retired:
+                self.retired = retired
+                self.topology = replace(published, retired=retired)
+                self.dispatcher.publish(self.topology)
+        time.sleep(DRAIN_INTERVAL)
+        return TopologyPublisherState.DRAIN
+
+    def note_idle(self: TopologyPublisher, records: List[SiteRecord], named: FrozenSet[str]) -> None:
+        """Log once for each relay named retired because its beat since the signal reports no site client."""
+        for record in records:
+            key = (record.site, record.instance if record.instance is not None else record.identity)
+            if record.identity in named and key not in self.noted:
+                self.noted.add(key)
+                log.info(f'Relay {key[1]} on {record.host} retired at site {record.site} '
+                         f'(no site client while the server drains)')
 
     def warn_duplicates(self: TopologyPublisher, duplicates: List[Duplicate]) -> None:
         """Warn once for each pair of relays advertising one site (or, for relays with no instance key, one site's zone)."""
@@ -620,12 +717,56 @@ class AutoScalingServer(Thread):
         super().__init__(name='hypershell-cluster')
 
     def run_with_exceptions(self: AutoScalingServer) -> None:
-        """Start the server, then the publisher once scheduling starts; wait."""
+        """Start the server, then the publisher once scheduling starts; wait for the server to end.
+
+        The publisher and the server are joined together, in bounded steps: a publisher that fails
+        raises here, and a server that has ended halts the publisher. On SIGUSR1 or SIGUSR2 the server
+        drains its relays and ends, its scheduler woken so it reads the signal without waiting out its
+        poll interval (see `wake_scheduler`); a server no relay ever connected to would wait for its
+        first one, so once the signal is seen it is stopped outright.
+        """
         self.server.start()
         self.server.wait_scheduling()
         self.publisher.start()
+        while self.server.is_alive():
+            if self.publisher.is_alive():
+                self.publisher.join(timeout=WAKE_INTERVAL)
+            else:
+                self.publisher.join()  # Raises the failure that ended it, if any.
+                self.server.join(timeout=WAKE_INTERVAL)
+            if self.never_connected():
+                log.debug('No relay ever connected - stopping server')
+                self.server.stop(wait=True)
+            self.wake_scheduler()
+        if self.publisher.is_alive() and self.publisher.machine.signalled:
+            self.publisher.machine.halt()  # The drain is over: nothing is left to publish.
+        elif self.publisher.is_alive():
+            self.publisher.stop(wait=True)
         self.publisher.join()
         self.server.join()
+
+    def never_connected(self: AutoScalingServer) -> bool:
+        """True once the publisher has stopped on SIGUSR1 or SIGUSR2 (or ended) and no relay ever connected."""
+        return self.publisher_stopped() and self.server.is_alive() and self.server.heartmonitor.machine.startup_phase
+
+    def publisher_stopped(self: AutoScalingServer) -> bool:
+        """True once the process has received SIGUSR1 or SIGUSR2 and the publisher has stopped on it (or ended)."""
+        publisher = self.publisher
+        return (check_signal() in (SIGUSR1, SIGUSR2)
+                and (publisher.machine.signalled or not publisher.is_alive()))
+
+    def wake_scheduler(self: AutoScalingServer) -> None:
+        """
+        Once the publisher has stopped on SIGUSR1 or SIGUSR2, wake the server's scheduler until it has ended.
+
+        An idle scheduler reads the signal only between back-offs of up to the server's poll interval,
+        and the server tells its relays to shut down only once it has read it. A wake ends a back-off at
+        once, but one that lands between the scheduler's read of the signal and its read of new demand
+        is missed, so the wake is repeated on each pass of the join loop while the scheduler runs.
+        """
+        scheduler = self.server.scheduler
+        if scheduler is not None and scheduler.is_alive() and self.publisher_stopped():
+            scheduler.machine.wake()
 
     def stop(self: AutoScalingServer, wait: bool = False, timeout: int = None) -> None:
         """Stop the publisher, then the server."""

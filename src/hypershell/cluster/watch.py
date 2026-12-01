@@ -20,6 +20,9 @@ written, compared with the tasks submitted once the input has ended, which is ex
 result already returned is written (:func:`results_written`). A read of the database that fails
 because another connection holds it locked (:func:`database_locked`) is warned about and read again
 at the next poll; it never ends the run.
+
+An autoscaling cluster that has drained on SIGUSR1 or SIGUSR2 waits for the clients it launched to
+exit, for a bounded time and without terminating any (:func:`wait_exits`).
 """
 
 
@@ -43,8 +46,8 @@ from hypershell.data.model import Task, serialize_tasks
 from hypershell.server import ServerThread
 
 # Public interface
-__all__ = ['ClusterLaunchError', 'exit_text', 'database_locked', 'work_remains', 'watch_launched',
-           'WATCH_INTERVAL', 'RESULTS_TIMEOUT', 'SCHEDULE_SETTLE']
+__all__ = ['ClusterLaunchError', 'exit_text', 'database_locked', 'work_remains', 'watch_launched', 'wait_exits',
+           'WATCH_INTERVAL', 'RESULTS_TIMEOUT', 'SCHEDULE_SETTLE', 'LAUNCHED_EXIT_WAIT', 'EXIT_POLL']
 
 # Initialize logger
 log = Logger.with_name('hypershell.cluster')
@@ -58,6 +61,12 @@ RESULTS_TIMEOUT: Final[float] = 3.0
 
 SCHEDULE_SETTLE: Final[float] = 2.0
 """Seconds between the two reads of the database that must both find work remaining."""
+
+LAUNCHED_EXIT_WAIT: Final[float] = 5.0
+"""Seconds in all an autoscaling cluster that has drained waits for the clients it launched to exit."""
+
+EXIT_POLL: Final[float] = 0.1
+"""Seconds between polls of processes waited on to exit."""
 
 
 class ClusterLaunchError(RuntimeError):
@@ -226,3 +235,17 @@ def watch_launched(server: ServerThread,
     for index, (_, proc) in enumerate(launched):
         if codes[index] is None:
             record(index, proc.wait())
+
+
+def wait_exits(processes: Sequence[Popen], timeout: float, interval: float = EXIT_POLL) -> List[Popen]:
+    """
+    Wait up to `timeout` seconds in all for every process in `processes` to exit; return those still running.
+
+    Each process is only polled, never signalled or terminated, so one still running is left as it is.
+    """
+    deadline = time.monotonic() + timeout
+    running = [proc for proc in processes if proc.poll() is None]
+    while running and time.monotonic() < deadline:
+        time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+        running = [proc for proc in running if proc.poll() is None]
+    return running
