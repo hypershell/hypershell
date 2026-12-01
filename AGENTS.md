@@ -708,6 +708,11 @@ preload > defaults**. `hs config set` writes to disk but **does not mutate the l
   `[tool.hatch.build.targets.wheel.shared-data]`; a CI metadata job asserts those paths — keep
   `share/` and the CI list in lockstep.
 - `README.rst` must pass `twine check --strict` (no `raw::` directive) or PyPI publish 400s.
+- Homebrew: the tap `hypershell/homebrew-tap` carries `hypershell` (latest stable series) and the
+  keg-only `hypershell@X.Y` formulas (previous stable, pre-release), each built from the PyPI sdist
+  with bottles on the matching GitHub release. `hs-release` bumps the series' formula after the
+  version is on PyPI, following the tap's README; the bottle upload and the tap push each need the
+  maintainer's go, every release.
 
 ## Docs
 

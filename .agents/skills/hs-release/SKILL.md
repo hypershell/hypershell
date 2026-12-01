@@ -13,7 +13,7 @@ description: >-
   step: never writes META findings, never recurses, never weakens a gate.
 disable-model-invocation: true
 argument-hint: "<patch|pre-release|full-release> <version> [<sha>… for patch] [--skip-dry-run] | status"
-allowed-tools: Read, Edit, Grep, Glob, AskUserQuestion, Bash(uv run *), Bash(uv sync *), Bash(uv lock *), Bash(uv build *), Bash(uvx twine *), Bash(git status *), Bash(git branch *), Bash(git rev-parse *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git fetch *), Bash(git pull *), Bash(git switch *), Bash(git add *), Bash(git commit *), Bash(git merge *), Bash(git push *), Bash(git tag *), Bash(git cherry-pick *), Bash(git worktree *), Bash(gh release *), Bash(gh run *), Bash(gh repo *), Bash(cp *), Bash(tar *), Bash(curl *), Bash(mktemp *), Bash(head *), Bash(tail *), Bash(ls *)
+allowed-tools: Read, Edit, Grep, Glob, AskUserQuestion, Bash(uv run *), Bash(uv sync *), Bash(uv lock *), Bash(uv build *), Bash(uvx twine *), Bash(git status *), Bash(git branch *), Bash(git rev-parse *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git fetch *), Bash(git pull *), Bash(git switch *), Bash(git add *), Bash(git commit *), Bash(git merge *), Bash(git push *), Bash(git tag *), Bash(git cherry-pick *), Bash(git worktree *), Bash(gh release *), Bash(gh run *), Bash(gh repo *), Bash(cp *), Bash(tar *), Bash(curl *), Bash(mktemp *), Bash(head *), Bash(tail *), Bash(ls *), Bash(brew *)
 ---
 
 # hs-release — cut a version (patch / pre-release / full-release), human-gated
@@ -94,6 +94,9 @@ self-contradictory or ambiguous, STOP and ask.
   `importlib.metadata` and `docs/conf.py` derives from it; `share/` man pages and the CI metadata list
   move in lockstep ([`invariants.md`](../../factory/invariants.md) §12). Never hardcode a version
   elsewhere.
+- **Homebrew is two more gates.** The tap (`hypershell/homebrew-tap`) is updated after the version is
+  on PyPI (Step 10a). The bottle upload and the signed tap push each need the maintainer's go, every
+  release; an OK at Step 7 does not carry to them.
 - **Signed tags only.** `git tag -s` (GPG key 61AE0783), verified with `git tag -v` **before** any push.
 - **Release notes are drafted, then confirmed.** Auto-draft from `git log <lasttag>..HEAD` subjects
   and bodies, grouped by `[category]` (each squash body carries its PR's user-facing note); present
@@ -261,9 +264,31 @@ what it discards:
 - **Actions:** `gh run list` / `gh run watch` for `publish.yml` + `docker.yml` success.
 - Confirm branch tips (`master`/`develop`) and the tag point where intended.
 
+### Step 10a — Homebrew (after the version is on PyPI)
+The tap's `README.md` (*Release procedure*) is the procedure; the tap's repo card in the KB adds what
+has bitten. Work in the local clone of `hypershell/homebrew-tap`, run `brew` with the sandbox off,
+and set `HOMEBREW_NO_AUTO_UPDATE=1`.
+1. **Pick the formula for the series:** a `2.10.0aN` pre-release bumps `hypershell@2.10`; a 2.9.x
+   patch bumps `hypershell`; a patch to an older series bumps its versioned formula
+   (`hypershell@2.8`). A full release promotes a series: follow the README's *Formulae* section
+   (the old default becomes `hypershell@X.Y`, `hypershell` points at the new release), and say at
+   Step 7 that the promotion is part of this release.
+2. Point the formula at the PyPI sdist, regenerate the Python resources, then build with
+   `--build-bottle`, `brew test` and `brew audit --strict`, and bottle against
+   `https://github.com/hypershell/hypershell/releases/download/X.Y.Z`, as the README lists.
+3. **PAUSE: the bottle upload.** Show the `bin/upload-bottles --dry-run` mapping and ask; upload only
+   on an explicit OK. Upload before pushing, so no formula points at a missing bottle.
+4. **PAUSE: the tap push.** Show the formula diff and the signed commit (`FORMULA X.Y.Z`) and ask;
+   push to the tap's `main` only on an explicit OK.
+5. **Verify:** with the tap trusted, `brew install hypershell/tap/FORMULA` pours the bottle and
+   `brew test` passes.
+A red build, test or audit is a STOP for the tap only: the PyPI release stands, and Step 11 reports
+the tap as not updated.
+
 ### Step 11 — Report
 Mode, version, tag SHA + signature status, what published where (PyPI / ghcr / GitHub release URL),
-`:latest` / PyPI-latest state, back-merge result (or "n/a — pre-release"), CI run URLs, and any caveat
+`:latest` / PyPI-latest state, back-merge result (or "n/a — pre-release"), CI run URLs, the Homebrew
+formula, its bottle and the tap commit (or why the tap was not updated), and any caveat
 — especially the **patch container gap** (no image until `docker.yml` reaches `master`).
 
 ## Examples
