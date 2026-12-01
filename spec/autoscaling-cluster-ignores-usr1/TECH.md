@@ -3,7 +3,7 @@ slug: autoscaling-cluster-ignores-usr1
 title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
-status: in_review
+status: done
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
 current_phase: done
