@@ -252,3 +252,67 @@ Unmapped changes: none.
 
 - Not triggered by file (`topology.py` and docs are outside the core list), but the loop has run past
   its bound (cycle 4 of the maintainer's authorized 4): the next step is the maintainer's.
+
+## Review cycle 5 — changes-requested (2026-12-01)
+
+- **Reviewed commit:** 797a27ea  ·  **Mode:** fresh blind pass over the full spec-excluded diff,
+  graded against GOAL.md as amended in 3c7f0cbf (retire an idle relay only on a beat after the
+  signal) and 797a27ea (two `relay.upstream.heartrate` periods for an idle relay). A fifth cycle,
+  authorized by the maintainer at cycle 4.
+
+### Verification run
+
+- `tests/test_autoscale_drain.py` → 72 passed (and 72 on 2.9.0 with the patch applied); 23 related
+  files → 1002 passed, 1 skipped; server, cluster, dispatch, stream, relay and zone files → 329 passed.
+- `sphinx-build -W --keep-going -q -E -b html docs` → exit 0.
+- `git apply --check` of the src/docs/tests diff on `git archive 2.9.0` → clean.
+- CLI probes: busy cluster client after 40 s idle (10.6 s, task end + 0.6 s); lingering launcher
+  (5.4 s, warned, left running); idle relay after 40 s idle (21.6 s); site client still starting at
+  the signal (25 s wrapper: 28.4 s, not retired, exit 0); two clients, one starting beside one
+  holding 3 × 30 s (89.6 s, per-client sum).
+
+### Requirement → evidence matrix
+
+| R | Status | Evidence |
+|---|---|---|
+| R1 | ✅ | launches stop at `Autoscale stop` in every probe |
+| R2 | ✅ | no version published after the signal |
+| R3 | ✅ | 10.6 s busy, 5.4 s lingering launcher, 31.9 s busy site client |
+| R4 | ✅ | no client ever, client left before the signal, both signals |
+| R5 | ✅ | rows disconnected, not evicted; client exit 0 |
+| R6 | ⚠️ F1 | idle relay retired in 21.6 s; a relay still starting its client is not retired |
+| R7 | ✅ | every probe within the documented bound, two periods for an idle relay |
+| R8 | ✅ | 72 tests, all tagged |
+| C1–C4, hold, failed-exit discount, scheduler wake, post-signal beat | ✅ | as above |
+
+Unmapped changes: none. Invariants §5, §8, §10, §11, §12: clean.
+
+### Findings
+
+#### [MEDIUM/CONFIRMED] F1 — a relay that launches from a version it read after its first post-signal beat is retired and kills that client
+- **Where:** `src/hypershell/cluster/topology.py:226` `idle_identities`, used by `drain()` at `:524`,
+  `drained_after` at `:455`; the relay fetches after each beat (`relay/upstream.py:1062`).
+- **Failure scenario:** a version raising an idle relay's target from 0 is published just before the
+  signal, and the relay has not read it. Its first beat after the signal reports 0 clients; the fetch
+  that follows reads the old version and launches a site client. The drain has counted that beat and
+  names the relay retired; on its next beat the relay ends and `reap_site_clients` SIGTERMs the client
+  while it is still starting. The killed client held no task, and the bound holds.
+- **Evidence:** `hs server --autoscaling -P 2`, `hs relay -N 1 --launcher 'sh wrapper.sh'` (30 s
+  delay), `hs submit sleep 1`, SIGUSR1 at once on `target: 1`: server `retired … (no site client while
+  the server drains)`; relay `launching 1`, `Autoscale adding client`, `Terminating site client`,
+  `Ended 1 site clients still running after the site finished`; wrapper `start` 8 s after the signal,
+  then `TERM`. Server exit 0 in 21.2 s. Reproduced at heartrate 20 (60 s delay) and on 2.9.0 with the
+  patch applied.
+- **Touches:** R6.
+
+### Not graded (pre-existing)
+
+- A relay with site clients can likewise launch one after the signal from an unread version; the
+  relay's own end-of-run SIGTERM ends it if still starting (not reproduced).
+- A launcher that returns before its client starts is invisible to the hold (follows from the
+  accepted design).
+
+### Human-gate triggers
+
+- Not triggered by file (`topology.py` is outside the core list), but the loop has run its fifth and
+  last authorized cycle: the next step is the maintainer's.
