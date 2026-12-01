@@ -31,7 +31,7 @@ The plugin follows published releases, so each line below is a milestone to anno
 
 | Plugin work | Waits on | Planned |
 |---|---|---|
-| Part II: `drain-on-sigusr1`, `upstream-conditional-cancel` | `autoscaling-cluster-ignores-usr1`, `cancel-all-conditional` (landed, #132) | 2.9.1, right after 2.10.0a1 (maintainer, 2026-11-29) |
+| Part II: `drain-on-sigusr1`, `upstream-conditional-cancel` | `autoscaling-cluster-ignores-usr1` (landed, #134; an idle relay drains in up to two `relay.upstream.heartrate` periods), `cancel-all-conditional` (landed, #132) | 2.9.1, right after 2.10.0a1 (maintainer, 2026-11-29) |
 | Its 2.10 cycle (same minor on client and server) | `client-server-version-alignment` | 2.10.0, after 2.9.1 |
 | Part III | `evicted-client-fencing-and-cancel-reach`, `process-group-signal-teardown`, `submitter-lease`, `per-task-retry-opt-out`, `client-takes-unstartable-work` | 2.10.0 alphas |
 | Per-zone launch failures (DESIGN item 8) | `zone-failed-launches` | 2.10.0 |
@@ -212,19 +212,6 @@ it exits 0 once that relay has drained; the same run on a database stays up. Fou
 *Target: 2.9.x · Horizon: near-term, small · Depends on: — · Refs: `spec/relay-advertise/`*
 **Seed:** [`issues/forever-nodb-server-exits-when-relay-drains.md`](issues/forever-nodb-server-exits-when-relay-drains.md) · *status: unshaped*
 
-## SIGUSR1 stops an autoscaling cluster's or server's scheduling but not the process
-
-After SIGUSR1, an autoscaling `hs cluster` stops scheduling and its clients drain and disconnect, but
-the process stays up until SIGTERM: it waits on the autoscaler, which never looks at the signal. A
-program that owns such a cluster cannot ask it to drain, so it terminates it, killing any client
-still connected (the client's Slurm job ends `FAILED`). `hs server --autoscaling` with relay sites
-has the same shape: it waits on its topology publisher, which never looks at the signal either.
-
-*Target: 2.9.x · Horizon: right after 2.10.0a1, released as 2.9.1 (maintainer, 2026-11-29) ·
-Depends on: — · Refs: `hypershell/hypershell-nextflow` (`DESIGN.md` item 6; its Part II waits on a
-release carrying this)*
-**Seed:** [`issues/autoscaling-cluster-ignores-usr1.md`](issues/autoscaling-cluster-ignores-usr1.md) · *status: adopted:autoscaling-cluster-ignores-usr1*
-
 ## SIGUSR1 does not drain a cluster while its task input is still open, and is slow after an idle period
 
 `hs cluster` reads stdin by default; while that input stays open, SIGUSR1 stops scheduling but the
@@ -233,7 +220,7 @@ terminated. And on a non-autoscaling cluster that has been idle, SIGUSR1 is read
 the scheduler's back-off, up to `server.poll` (30 s) late. Pre-existing, and found by
 `autoscaling-cluster-ignores-usr1`'s review, which fixes the back-off delay for autoscaling only.
 
-*Target: 2.9.x · Horizon: near-term, small · Depends on: `autoscaling-cluster-ignores-usr1` · Refs:
+*Target: 2.9.x · Horizon: near-term, small · Depends on: `autoscaling-cluster-ignores-usr1` (landed, #134) · Refs:
 `spec/autoscaling-cluster-ignores-usr1/` (REVIEW cycles 2 and 3)*
 **Seed:** [`issues/sigusr1-drain-open-stdin.md`](issues/sigusr1-drain-open-stdin.md) · *status: unshaped*
 
@@ -254,7 +241,7 @@ it is draining: a relay that reads a target raised just before the signal can st
 starting client is then ended when the relay is retired or finishes. 2.9.1 accepts the idle-relay
 case as a known gap; closing it needs the relay to learn of the drain.
 
-*Target: 2.10.0 · Horizon: near-term, big · Depends on: `autoscaling-cluster-ignores-usr1`;
+*Target: 2.10.0 · Horizon: near-term, big · Depends on: `autoscaling-cluster-ignores-usr1` (landed, #134);
 coordinate with `client-server-version-alignment` · Refs: `spec/autoscaling-cluster-ignores-usr1/`
 (GOAL C1, REVIEW cycle 5)*
 **Seed:** [`issues/relay-learns-server-drain.md`](issues/relay-learns-server-drain.md) · *status: unshaped*
