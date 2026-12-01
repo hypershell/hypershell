@@ -223,7 +223,7 @@ has the same shape: it waits on its topology publisher, which never looks at the
 *Target: 2.9.x · Horizon: right after 2.10.0a1, released as 2.9.1 (maintainer, 2026-11-29) ·
 Depends on: — · Refs: `hypershell/hypershell-nextflow` (`DESIGN.md` item 6; its Part II waits on a
 release carrying this)*
-**Seed:** [`issues/autoscaling-cluster-ignores-usr1.md`](issues/autoscaling-cluster-ignores-usr1.md) · *status: unshaped*
+**Seed:** [`issues/autoscaling-cluster-ignores-usr1.md`](issues/autoscaling-cluster-ignores-usr1.md) · *status: adopted:autoscaling-cluster-ignores-usr1*
 
 ## SIGUSR1 does not drain a cluster while its task input is still open, and is slow after an idle period
 
