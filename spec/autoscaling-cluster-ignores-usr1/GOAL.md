@@ -94,7 +94,7 @@ with relay sites.
   task threads (each capped by its walltime, `-W`, when one is set), plus the
   start-up of a client launched before the signal and not yet registered (including its
   `--delay-start`), plus one eviction period (`server.evict`) for a client or relay that stops
-  beating, plus one `relay.upstream.heartrate` period for an idle relay to learn it is retired (C1), plus
+  beating, plus two `relay.upstream.heartrate` periods for an idle relay to learn it is retired (C1), plus
   the R3 allowance. The user docs SHALL state this bound.
 - **R8** — Tests SHALL send SIGUSR1 to an autoscaling cluster with a client connected and with none
   connected, and to an autoscaling server with a relay connected, and assert the exit status, that
@@ -135,7 +135,7 @@ in its own phase, so a different answer changes that phase, not the rest.
   per period, so it hears the shutdown; needs a 2.9.1 relay, widens the appetite. **(c)** drop R6's
   idle case: an idle relay holds the server until SIGTERM, which fails the downstream requirement.
   **Ruling: (a).** It works with 2.9.0 relays, which 2.9.1 must serve; the log wording is cosmetic,
-  and R7 names one `relay.upstream.heartrate` period for it.
+  and R7 names two `relay.upstream.heartrate` periods for it (amended 2026-12-01, below).
 - **C2 — Ruled (foreman, 2026-11-29): where the no-client exit (R4) lives.** Today the server's heart monitor
   waits for a first client before it can end. **(a)** the autoscaling cluster and server wrappers
   stop their server once the signal has been seen, nothing is connected and no launched client is
@@ -180,9 +180,15 @@ in its own phase, so a different answer changes that phase, not the rest.
   heartbeat, so the drain can retire it as idle and the relay then kills that client. Fix or defer?
   — **A:** Fix, in a fifth build and review cycle (maintainer, 2026-11-30, at review cycle 4, F1):
   while the server drains, a relay is retired as idle only on a heartbeat received after the signal
-  that still reports no site client. This costs at most one `relay.upstream.heartrate` period, which
-  R7 already allows. The key's name in R7 and C1 is corrected from the shorthand `relay.heartrate`
+  that still reports no site client. This costs up to two `relay.upstream.heartrate` periods, not one
+  as first stated; R7 and C1 are amended to match (next Clarification). The key's name in R7 and C1 is corrected from the shorthand `relay.heartrate`
   (review cycle 4, F2).
+- **Q:** Waiting for a post-signal beat makes an idle relay slower to drain than R7's one period:
+  the relay first reports no site client on a beat after the signal, up to one period later, and
+  reads its retirement only on the beat after that. Amend the bound or narrow the rule? — **A:**
+  Amend (maintainer, 2026-12-01, after the fifth build): R7 and C1 name two
+  `relay.upstream.heartrate` periods for an idle relay to learn it is retired (about 20 s at the
+  default). The rule is not narrowed, and the user docs state two periods.
 
 ## Related materials
 
