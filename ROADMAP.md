@@ -247,6 +247,18 @@ raw flag after a drain began would stop seeing it. Pre-existing; no end-to-end e
 `core/logging.py`; `spec/autoscaling-cluster-ignores-usr1/` (REVIEW cycle 3)*
 **Seed:** [`issues/sighup-overwrites-drain-signal.md`](issues/sighup-overwrites-drain-signal.md) · *status: unshaped*
 
+## A relay keeps launching site clients after its server starts to drain
+
+An autoscaling server that receives SIGUSR1 publishes no new targets, but its relays are never told
+it is draining: a relay that reads a target raised just before the signal can still launch, and its
+starting client is then ended when the relay is retired or finishes. 2.9.1 accepts the idle-relay
+case as a known gap; closing it needs the relay to learn of the drain.
+
+*Target: 2.10.0 · Horizon: near-term, big · Depends on: `autoscaling-cluster-ignores-usr1`;
+coordinate with `client-server-version-alignment` · Refs: `spec/autoscaling-cluster-ignores-usr1/`
+(GOAL C1, REVIEW cycle 5)*
+**Seed:** [`issues/relay-learns-server-drain.md`](issues/relay-learns-server-drain.md) · *status: unshaped*
+
 ## A relay with no launcher exits when its client program is missing
 
 Started directly, a site client whose program does not exist raises in the site scaler, and the
