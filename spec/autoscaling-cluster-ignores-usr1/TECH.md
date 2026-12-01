@@ -3,11 +3,11 @@ slug: autoscaling-cluster-ignores-usr1
 title: SIGUSR1 drains an autoscaling cluster or server and ends the process
 kind: fix
 appetite: small
-status: blocked
+status: in_review
 branch: fix/autoscaling-cluster-ignores-usr1
 base: develop
 current_phase: done
-last_updated: '2026-11-30'
+last_updated: '2026-12-01'
 phases:
 - id: P1
   name: 'Autoscaling cluster: stop launching on the signal, join the server, wait
@@ -103,7 +103,8 @@ Review cycle 1 adds `server.py` (the hold) and `cluster/launch.py` (a launch cou
 apply to `2.9.0` (checked against a `git archive 2.9.0` tree). Review cycle 2 adds a failed-exit
 counter beside it in `cluster/launch.py`; the whole diff still applies there, offsets only. Review
 cycle 3 (the fourth build cycle) calls `Scheduler.wake()`, which `2.9.0` already has, from the two
-wrappers only; the whole diff still applies there.
+wrappers only; the whole diff still applies there. Review cycle 4 (the fifth build cycle) numbers
+the registry's beats in `core/topology.py`, unchanged since `2.9.0`; the whole diff still applies.
 
 ## Frontmatter field reference
 
@@ -382,6 +383,58 @@ server exits 0 within one relay heartbeat period plus 10 s (PLAN 2.5).
     10.2 s** from SIGUSR1 (two runs; one `relay.heartrate` period), relay exit 0 at the same moment;
     with no relay, exit 0 in **1.6 s**.
   - Docs: `signals.rst` now names one `relay.heartrate` period in the bound, as R7 does.
+- **Review cycle 4, F1 and F2 remediation (2026-12-01, a fifth cycle the maintainer authorized)** — a
+  relay whose site client was still starting at the signal was retired as idle and its client
+  killed (REVIEW F1; maintainer's ruling in GOAL *Clarifications*, 2026-11-30: retire as idle only
+  on a beat received after the signal that still reports no site client); the docs named
+  `relay.heartrate` (F2).
+  - [x] `core/topology.py`: `SiteRegistry` numbers every advertisement it records (`SiteRecord.beat`,
+        default 0) and keeps the count (`SiteRegistry.beats`). No change to what a record holds
+        otherwise, to the heartbeat, or to `server.py`.
+  - [x] `cluster/topology.py`: `idle_identities(records, after=0)` counts a record as idle only when
+        its `beat` is above `after`; `TopologyPublisher.stop_signalled()` keeps the registry's count
+        at the moment the publisher first sees the signal (`drained_after`), and `drain()` passes it.
+        Everything else in the drain is unchanged: same version, entries and checks; an identity once
+        named stays named; superseded and retiring relays are named as before.
+  - [x] `docs/_include/signals.rst`: `relay.upstream.heartrate`; a relay is retired once a heartbeat
+        after the signal reports no site client; the idle-relay term of the bound is two periods.
+  - [x] Tests: unit — the registry numbers every beat; `idle_identities` with `after` (a relay heard
+        only before, part of a relay heard since, a relay whose beat since reports a client); the
+        drain does not retire a relay last heard before the signal, retires one whose beat since
+        reports none, keeps one whose beat since reports a client until a later beat reports none,
+        and retires a relay that registers after the signal on its beat. The existing drain test now
+        beats its relays again after the signal (and puts the second relay at its own site, so the
+        first is named for being idle, not for being superseded). Integration — the reviewer's
+        repro, scaled down: `hs server --autoscaling -P 2`, `hs relay -N 1` through a wrapper that
+        waits 6 s before the client, heartrate 4 s, one `sleep 1` task, SIGUSR1 0.5 s after
+        `Autoscale adding client` with no relay beat in between (read from its TRACE log): not
+        retired, the task completes (exit 0), the wrapper records 0, server and relay exit 0, rows
+        disconnected, not evicted.
+- **As built (F1, F2, cycle 4):**
+  - The beat is a sequence number, not a time: the registry is written on the heart monitor's thread
+    and read on the publisher's, and a count taken under the registry's lock orders them without
+    reading a clock. The cut-off is the moment the publisher sees the signal (in `wait`, `check` or
+    `publish`), up to a second after it arrives; a beat between the two is not counted, which only
+    costs that relay one more beat.
+  - A relay that launched a client before the signal reports it on its next beat (the launch follows
+    the topology read after a beat), so it is never named idle while that client is starting or
+    running; once the client has drained and exited, its next beat reports none and it is retired,
+    which ends nothing still running. A relay that registers after the signal is named on its
+    first beat.
+  - **Bound (for the maintainer):** an idle relay now reports itself idle on its first beat after
+    the signal, up to one `relay.upstream.heartrate` period later, and reads that it is retired
+    only on its following beat (the topology read follows the beat at once, before the publisher's
+    next pass can name it), so it learns of its retirement up to **two** periods after the signal,
+    not one. GOAL R7 and C1 name one period. The docs state two; GOAL is not edited here. The
+    integration test of an idle relay at the default heartrate (10 s) took 21.2 s signal to exit,
+    over its former bound of one period plus the 10 s allowance (20 s), and is now bounded at two
+    periods plus the allowance.
+  - Measured: the scaled-down repro (integration test) exits 0 in 8.6–9.6 s from the signal (three
+    runs, about 14–15 s wall each); on 3c7f0cbf it fails, the relay named retired within a second of
+    the signal and the server out in 6.4 s with `Reverted 1 staged tasks never delivered`. CLI
+    drive of the reviewer's exact repro (wrapper 20 s, `sleep 2`, SIGUSR1 3 s after the launch,
+    default heartrate): server and relay exit 0 at 21.2 s, wrapper rc 0, the task exit 0, both
+    rows disconnected and not evicted, no `retired … (no site client while the server drains)`.
 
 ---
 

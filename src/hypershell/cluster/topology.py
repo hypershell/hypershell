@@ -15,7 +15,8 @@ from there. It also names, at every check, the identities of each relay a newer 
 has superseded, so that relay retires, and of each relay that says it is retiring: such a relay
 never holds a site and never causes another to be retired. :class:`AutoScalingServer` runs it beside
 a server in forever mode. Once the server drains on SIGUSR1 or SIGUSR2, the publisher plans nothing
-more and names every relay with no site client as retired, so it ends too (see `idle_identities`).
+more and names every relay whose heartbeat since then still reports no site client as retired, so it
+ends too (see `idle_identities`).
 """
 
 
@@ -222,21 +223,26 @@ def retired_identities(records: Iterable[SiteRecord]) -> FrozenSet[str]:
                      if record.instance is not None and (record.site, record.instance) in older)
 
 
-def idle_identities(records: Iterable[SiteRecord]) -> FrozenSet[str]:
+def idle_identities(records: Iterable[SiteRecord], after: int = 0) -> FrozenSet[str]:
     """
-    The identities of every relay that advertises no site client, under any of its identities.
+    The identities of every relay that advertises no site client, on a beat after `after`, under any of its identities.
 
     A relay is one instance at one site: it is idle only when every identity of it advertises no
-    launched client, and then every one of its identities is named, never part of them (the relay
-    reads itself retired when any identity it asks for is). A record that advertises no instance
-    key stands alone.
+    launched client on a beat numbered above `after` (its `beat`, as the registry numbered it), and
+    then every one of its identities is named, never part of them (the relay reads itself retired
+    when any identity it asks for is). A record that advertises no instance key stands alone.
+
+    A relay launches its site clients after the topology read that follows a beat, so a client it
+    launched before a given moment is reported on its first beat after it; a beat before that moment
+    may predate the launch, and is never taken as evidence.
     """
     relays: Dict[Tuple[str, str], List[SiteRecord]] = {}
     for record in records:
         key = record.instance if record.instance is not None else f'identity:{record.identity}'
         relays.setdefault((record.site, key), []).append(record)
     return frozenset(record.identity for group in relays.values()
-                     if all(record.clients == 0 for record in group) for record in group)
+                     if all(record.clients == 0 and record.beat > after for record in group)
+                     for record in group)
 
 
 def _preference(sites: Sequence[SiteView], order: Sequence[str]) -> List[SiteView]:
@@ -340,13 +346,17 @@ class TopologyPublisher(StateMachine):
     itself.
 
     On SIGUSR1 or SIGUSR2 (its wait and its check read the signal first, and a new version is never
-    published without reading it again) it sets `signalled` and drains: it plans nothing more and
-    publishes no new entries, and every `DRAIN_INTERVAL` seconds it names every relay with no site
-    client as retired (see `idle_identities`), under the same version, entries and checks. A relay
-    with no site client never asks for work, so it would never hear that the server is draining;
-    read as retired it ends by its own retirement. A relay with site clients asks, is told to shut
-    down once its staged tasks are served, and is retired only if it is idle first. The signal is
-    never reset; the drain ends only when the machine is halted.
+    published without reading it again) it sets `signalled`, keeps the registry's count of beats at
+    that moment (`drained_after`), and drains: it plans nothing more and publishes no new entries,
+    and every `DRAIN_INTERVAL` seconds it names as retired every relay whose beat since that moment
+    still reports no site client (see `idle_identities`), under the same version, entries and
+    checks. A relay with no site client never asks for work, so it would never hear that the server
+    is draining; read as retired it ends by its own retirement. A beat from before the signal is not
+    enough: a relay launches site clients after the topology read that follows a beat, so a client
+    it launched just before the signal is reported only on its next beat, and is drained, not
+    ended with its relay. A relay with site clients asks, is told to shut down once its staged tasks
+    are served, and is retired only if it is idle first. The signal is never reset; the drain ends
+    only when the machine is halted.
     """
 
     dispatcher: Dispatcher
@@ -372,6 +382,7 @@ class TopologyPublisher(StateMachine):
     last_check: datetime
     wait_check: timedelta
     signalled: bool = False
+    drained_after: int = 0
 
     state: TopologyPublisherState = TopologyPublisherState.START
     states = TopologyPublisherState
@@ -434,8 +445,14 @@ class TopologyPublisher(StateMachine):
         return TopologyPublisherState.CHECK
 
     def stop_signalled(self: TopologyPublisher) -> bool:
-        """True once SIGUSR1 or SIGUSR2 has been received; the first time, `signalled` is set and logged."""
+        """
+        True once SIGUSR1 or SIGUSR2 has been received.
+
+        The first time, `signalled` is set and logged, and `drained_after` keeps the registry's count
+        of beats: every beat recorded from then on was received after the signal.
+        """
         if not self.signalled and check_signal() in (SIGUSR1, SIGUSR2):
+            self.drained_after = self.registry.beats
             self.signalled = True
             log.info(f'Autoscale stop ({SIGNAL_MAP[check_signal()]}: publishing no new targets)')
         return self.signalled
@@ -506,16 +523,18 @@ class TopologyPublisher(StateMachine):
 
     def drain(self: TopologyPublisher) -> TopologyPublisherState:
         """
-        Name every relay with no site client as retired on the published topology, then wait a pass.
+        Name as retired every relay whose beat since the signal reports no site client, then wait a pass.
 
-        The topology is published again only when the retired identities grow, under the same version,
-        entries and checks; an identity once named stays named. Nothing is published before the
-        server's first topology.
+        A relay last heard before the signal is not named until its next beat, which reports any site
+        client it launched before the signal. The topology is published again only when the retired
+        identities grow, under the same version, entries and checks; an identity once named stays
+        named. Nothing is published before the server's first topology.
         """
         published = self.dispatcher.published
         if published is not None:
             records = self.registry.snapshot()
-            retired = self.retired | published.retired | retired_identities(records) | idle_identities(records)
+            retired = (self.retired | published.retired | retired_identities(records)
+                       | idle_identities(records, after=self.drained_after))
             self.note_idle(records, retired - self.retired - published.retired)
             if retired != published.retired:
                 self.retired = retired
@@ -525,7 +544,7 @@ class TopologyPublisher(StateMachine):
         return TopologyPublisherState.DRAIN
 
     def note_idle(self: TopologyPublisher, records: List[SiteRecord], named: FrozenSet[str]) -> None:
-        """Log once for each relay named retired because it has no site client while the server drains."""
+        """Log once for each relay named retired because its beat since the signal reports no site client."""
         for record in records:
             key = (record.site, record.instance if record.instance is not None else record.identity)
             if record.identity in named and key not in self.noted:

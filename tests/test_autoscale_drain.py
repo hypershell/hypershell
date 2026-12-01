@@ -780,7 +780,11 @@ def test_server_with_no_relay_ever_connected_exits(temp_site: Path, signum: int)
 BOUNDS: Final[Bounds] = Bounds(min=0, max=3, init=0)
 
 RELAY_HEARTRATE: Final[float] = 10
-"""Seconds between a relay's beats upstream (`relay.heartrate`, by default); it reads the topology after each."""
+"""Seconds between a relay's beats upstream (`relay.upstream.heartrate`, by default); it reads the topology after each.
+
+An idle relay is named retired once a beat after the signal reports no site client, and reads that
+after its next beat: two of these periods.
+"""
 
 
 def relay(registry: SiteRegistry, name: str, instance: Optional[str], site: str = 'A', **clients: int) -> None:
@@ -808,12 +812,98 @@ def test_idle_identities_names_whole_relays_only() -> None:
 
 
 @mark.unit
+def test_idle_identities_counts_only_beats_after(monkeypatch: MonkeyPatch) -> None:
+    """With `after`, a relay is idle only when every identity of it reports no client on a beat numbered above it."""
+    registry = SiteRegistry()
+    relay(registry, 'a', 'i1', cpu=0, highmem=0)
+    relay(registry, 'b', 'i2', cpu=0)
+    relay(registry, 'd', None, cpu=0)
+    after = registry.beats
+    assert idle_identities(registry.snapshot(), after=after) == frozenset()
+    relay(registry, 'a', 'i1', cpu=0)  # Only one of its identities has beaten since.
+    relay(registry, 'b', 'i2', cpu=1)  # It launched a client before `after`, reported on this beat.
+    relay(registry, 'd', None, cpu=0)
+    assert idle_identities(registry.snapshot(), after=after) == frozenset({'d-cpu'})
+    relay(registry, 'a', 'i1', highmem=0)
+    assert idle_identities(registry.snapshot(), after=after) == frozenset({'a-cpu', 'a-highmem', 'd-cpu'})
+
+
+@mark.unit
+def test_the_registry_numbers_every_beat() -> None:
+    """Each advertisement recorded is numbered after every earlier one, whichever identity sent it."""
+    registry = SiteRegistry()
+    assert registry.beats == 0
+    first = registry.record('a-cpu', site='A', zone='cpu', bounds=BOUNDS, clients=0, host='h')
+    second = registry.record('b-cpu', site='A', zone='cpu', bounds=BOUNDS, clients=0, host='h')
+    again = registry.record('a-cpu', site='A', zone='cpu', bounds=BOUNDS, clients=0, host='h')
+    assert (first.beat, second.beat, again.beat, registry.beats) == (1, 2, 3, 3)
+    assert again.registered == first.registered
+
+
+def draining(registry: SiteRegistry, dispatcher: Dispatcher, monkeypatch: MonkeyPatch) -> TopologyPublisher:
+    """A publisher over `registry` that has just seen SIGUSR1, its passes not waiting."""
+    monkeypatch.setattr(topology_module, 'DRAIN_INTERVAL', 0)
+    machine = publisher_on(registry, dispatcher)
+    received(monkeypatch, signal.SIGUSR1)
+    assert machine.wait() is TopologyPublisherState.DRAIN
+    return machine
+
+
+@mark.unit
+class TestDrainWaitsForABeatAfterTheSignal:
+    """A relay is named retired only once a beat received after the signal still reports no site client."""
+
+    def test_a_relay_last_heard_before_the_signal_is_not_retired(self, monkeypatch: MonkeyPatch) -> None:
+        registry, dispatcher = SiteRegistry(), Dispatcher()
+        relay(registry, 'a', 'i1', cpu=0)  # Reported no client, then launched one, then the signal.
+        dispatcher.publish(Topology('server:1', {'a-cpu': Entry('cpu', 1, 0)}, checks=3))
+        machine = draining(registry, dispatcher, monkeypatch)
+        for _ in range(3):
+            assert machine.drain() is TopologyPublisherState.DRAIN
+        assert dispatcher.published.retired == frozenset()
+        assert 'retired' not in reply(dispatcher, 'a-cpu')
+
+    def test_a_beat_after_the_signal_with_no_client_retires_it(self, monkeypatch: MonkeyPatch) -> None:
+        registry, dispatcher = SiteRegistry(), Dispatcher()
+        relay(registry, 'a', 'i1', cpu=0)
+        dispatcher.publish(Topology('server:1', {'a-cpu': Entry('cpu', 0, 0)}, checks=3))
+        machine = draining(registry, dispatcher, monkeypatch)
+        machine.drain()
+        relay(registry, 'a', 'i1', cpu=0)
+        assert machine.drain() is TopologyPublisherState.DRAIN
+        assert dispatcher.published.retired == frozenset({'a-cpu'})
+        assert reply(dispatcher, 'a-cpu')['retired'] is True
+
+    def test_a_beat_after_the_signal_with_a_client_drains_it(self, monkeypatch: MonkeyPatch) -> None:
+        registry, dispatcher = SiteRegistry(), Dispatcher()
+        relay(registry, 'a', 'i1', cpu=0)
+        dispatcher.publish(Topology('server:1', {'a-cpu': Entry('cpu', 1, 0)}, checks=3))
+        machine = draining(registry, dispatcher, monkeypatch)
+        relay(registry, 'a', 'i1', cpu=1)  # The client it launched before the signal, still starting.
+        for _ in range(3):
+            machine.drain()
+            relay(registry, 'a', 'i1', cpu=1)  # Still running: it connects and finishes its task.
+        assert dispatcher.published.retired == frozenset()
+        relay(registry, 'a', 'i1', cpu=0)  # Told to shut down, it has exited.
+        machine.drain()
+        assert dispatcher.published.retired == frozenset({'a-cpu'})
+
+    def test_a_relay_that_registers_after_the_signal_is_retired_on_its_beat(self, monkeypatch: MonkeyPatch) -> None:
+        registry, dispatcher = SiteRegistry(), Dispatcher()
+        dispatcher.publish(Topology('server:1', {}, checks=3))
+        machine = draining(registry, dispatcher, monkeypatch)
+        relay(registry, 'a', 'i1', cpu=0)
+        machine.drain()
+        assert dispatcher.published.retired == frozenset({'a-cpu'})
+
+
+@mark.unit
 def test_drain_retires_idle_relays_under_the_same_version(monkeypatch: MonkeyPatch, caplog) -> None:
-    """Each pass names the relays with no site client as retired, never part of one, and never changes the plan."""
+    """Each pass names the relays whose beat since the signal reports no client, never part of one; the plan is kept."""
     monkeypatch.setattr(topology_module, 'DRAIN_INTERVAL', 0)
     registry = SiteRegistry()
     relay(registry, 'a', 'i1', cpu=0, highmem=0)
-    relay(registry, 'b', 'i2', cpu=1, highmem=0)
+    relay(registry, 'b', 'i2', site='B', cpu=1, highmem=0)
     dispatcher = Dispatcher()
     entries = {'a-cpu': Entry('cpu', 0, 0), 'b-cpu': Entry('cpu', 1, 1), 'b-highmem': Entry('highmem', 0, 0)}
     dispatcher.publish(Topology('server:3', dict(entries), checks=7))
@@ -822,6 +912,10 @@ def test_drain_retires_idle_relays_under_the_same_version(monkeypatch: MonkeyPat
     with caplog.at_level('INFO', logger='hypershell.cluster'):
         assert machine.wait() is TopologyPublisherState.DRAIN
         assert machine.drain() is TopologyPublisherState.DRAIN
+        assert dispatcher.published.retired == frozenset()  # Every beat so far came before the signal.
+        relay(registry, 'a', 'i1', cpu=0, highmem=0)
+        relay(registry, 'b', 'i2', site='B', cpu=1, highmem=0)
+        assert machine.drain() is TopologyPublisherState.DRAIN
         published = dispatcher.published
         assert (published.version, dict(published.entries), published.checks) == ('server:3', entries, 7)
         assert published.retired == frozenset({'a-cpu', 'a-highmem'})
@@ -829,14 +923,14 @@ def test_drain_retires_idle_relays_under_the_same_version(monkeypatch: MonkeyPat
         assert 'retired' not in reply(dispatcher, 'b-cpu', 'b-highmem')
         assert machine.drain() is TopologyPublisherState.DRAIN
         assert dispatcher.published is published  # Nothing new to name: not published again.
-        relay(registry, 'b', 'i2', cpu=0)  # Its site client has finished.
+        relay(registry, 'b', 'i2', site='B', cpu=0, highmem=0)  # Its site client has finished.
         assert machine.drain() is TopologyPublisherState.DRAIN
     published = dispatcher.published
     assert (published.version, dict(published.entries), published.checks) == ('server:3', entries, 7)
     assert published.retired == frozenset({'a-cpu', 'a-highmem', 'b-cpu', 'b-highmem'})
     notes = [r.getMessage() for r in caplog.records if 'retired at site' in r.getMessage()]
     assert notes == ['Relay i1 on h-a retired at site A (no site client while the server drains)',
-                     'Relay i2 on h-b retired at site A (no site client while the server drains)']
+                     'Relay i2 on h-b retired at site B (no site client while the server drains)']
 
 
 @mark.unit
@@ -905,10 +999,12 @@ def test_drain_ends_only_when_halted(monkeypatch: MonkeyPatch) -> None:
     assert not thread.is_alive() and time.monotonic() - started < 3
 
 
-def start_relay(site: Path, port: int, env: Optional[Dict[str, str]] = None) -> Tuple[subprocess.Popen, Path]:
+def start_relay(site: Path, port: int, env: Optional[Dict[str, str]] = None,
+                launcher: str = 'true') -> Tuple[subprocess.Popen, Path]:
     """Start `hs relay` against the server on loopback `port`, in its own session and site.
 
-    Its one site client is launched through `true`, which exits at once: the relay never holds a site client.
+    Its one site client is launched through `launcher`, by default `true`, which exits at once: the
+    relay never holds a site client.
     """
     relay_site = site / 'relay-site'
     relay_site.mkdir(exist_ok=True)
@@ -920,7 +1016,7 @@ def start_relay(site: Path, port: int, env: Optional[Dict[str, str]] = None) -> 
         local_port = sock.getsockname()[1]
     with open(log_path, mode='w') as stream:
         proc = subprocess.Popen([HS, 'relay', '--bind', ADDRESS, '--port', str(local_port), '-H', ADDRESS,
-                                 '-p', str(port), '--no-tls', '-N', '1', '--launcher', 'true'],
+                                 '-p', str(port), '--no-tls', '-N', '1', '--launcher', launcher],
                                 cwd=relay_site, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=stream, start_new_session=True)
     return proc, log_path
@@ -928,7 +1024,7 @@ def start_relay(site: Path, port: int, env: Optional[Dict[str, str]] = None) -> 
 
 @mark.integration
 def test_server_with_an_idle_relay_retires_it_and_exits(temp_site: Path) -> None:
-    """A relay with no site client is retired on the signal and ends 0; the server then exits 0 within its bound."""
+    """A relay with no site client is retired after its next beat and ends 0; the server exits 0 within its bound."""
     site = Path(temp_site)
     server, server_log, port = start_server(site)
     relay_proc = None
@@ -946,11 +1042,75 @@ def test_server_with_an_idle_relay_retires_it_and_exits(temp_site: Path) -> None
     server_text, relay_text = server_log.read_text(), relay_log.read_text()
     assert status == exit_status.success, server_text[-4000:]
     assert relay_status == exit_status.success, relay_text[-4000:]
-    assert elapsed <= RELAY_HEARTRATE + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + server_text[-4000:]
+    assert elapsed <= 2 * RELAY_HEARTRATE + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + server_text[-4000:]
     assert 'Autoscale stop (SIGUSR1: publishing no new targets)' in server_text
     assert '(no site client while the server drains)' in server_text
     assert 'No relay ever connected' not in server_text
     assert 'Upstream heartbeat - final' in relay_text
+
+
+STARTING_HEARTRATE: Final[float] = 4
+"""Seconds between the relay's beats upstream in the test of a site client still starting at the signal."""
+
+STARTING_DELAY: Final[float] = 6
+"""Seconds that site client waits before it starts: past the relay's next beat, and past its retirement before."""
+
+SIGNAL_AFTER_LAUNCH: Final[float] = 0.5
+"""Seconds from the relay's launch to the signal: well before its next beat reports the client."""
+
+
+def relay_beats(log_path: Path) -> int:
+    """The number of beats the relay has sent upstream, as its log shows (at TRACE)."""
+    return log_path.read_text().count('Upstream heartbeat - running')
+
+
+def task_states(site: Path) -> List[Tuple[Optional[int], Optional[str]]]:
+    """Every task in the site's database: its exit status and completion time."""
+    with sqlite3.connect(site / 'local.db') as db:
+        return db.execute('SELECT exit_status, completion_time FROM task').fetchall()
+
+
+@mark.integration
+def test_server_drains_a_relay_whose_site_client_is_still_starting(temp_site: Path) -> None:
+    """
+    A relay launched a site client just before the signal and has not beaten since: it is not retired as idle.
+
+    Its next beat reports the client, which starts, runs the task staged for it, is told to shut down
+    and exits 0; the relay and the server then exit 0 and the relay's rows are disconnected, not evicted.
+    """
+    site = Path(temp_site)
+    hs(site, 'submit', 'sleep', '1')
+    server, server_log, port = start_server(site)
+    wrapper = site / 'late.sh'
+    wrapper.write_text(LATE_WRAPPER)
+    relay_proc = None
+    try:
+        relay_proc, relay_log = start_relay(site, port, launcher=f'sh {wrapper}',
+                                            env={'HYPERSHELL_RELAY_UPSTREAM_HEARTRATE': f'{STARTING_HEARTRATE:g}',
+                                                 'LATE_DIR': str(site / 'launches'), 'LATE_FROM': '1',
+                                                 'LATE_DELAY': f'{STARTING_DELAY:g}', 'LATE_FAIL': '', **TRACED})
+        assert until(lambda: 'Autoscale adding client' in relay_log.read_text() or relay_proc.poll() is not None,
+                     interval=0.05), server_log.read_text()[-4000:] + relay_log.read_text()[-4000:]
+        assert relay_proc.poll() is None, relay_log.read_text()[-4000:]
+        beats = relay_beats(relay_log)
+        time.sleep(SIGNAL_AFTER_LAUNCH)
+        assert relay_beats(relay_log) == beats, 'the relay beat again before the signal'
+        status, elapsed = signal_and_wait(server, signal.SIGUSR1, server_log)
+        relay_status = relay_proc.wait(timeout=EXIT_TIMEOUT)
+    finally:
+        kill_group(server)
+        if relay_proc is not None:
+            kill_group(relay_proc)
+    server_text, relay_text = server_log.read_text(), relay_log.read_text()
+    assert status == exit_status.success, server_text[-4000:]
+    assert relay_status == exit_status.success, relay_text[-4000:]
+    assert elapsed <= STARTING_DELAY + STARTING_HEARTRATE + DRAIN_ALLOWANCE, f'{elapsed:.1f}s\n' + server_text[-4000:]
+    assert '(no site client while the server drains)' not in server_text, server_text[-4000:]
+    assert 'Terminating site client' not in relay_text, relay_text[-4000:]
+    assert launch_exits(site) == {1: 0}, relay_text[-4000:]
+    assert task_states(site) == [(0, task_states(site)[0][1])] and task_states(site)[0][1] is not None
+    rows = client_rows(site)
+    assert rows and all(disconnected_at is not None and not evicted for _, disconnected_at, evicted in rows), rows
 
 
 # --- After an idle period the signal is read at once ----------------------------------------------------

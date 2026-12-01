@@ -158,7 +158,9 @@ class SiteRecord:
     `instance` is the key every identity of one relay process advertises (None from a relay that
     advertises none), so the identities of one relay can be told from another's at the same site.
     `retiring` is true once the identity has said it is retiring (a newer relay at its site superseded
-    it), and stays true while the record lives.
+    it), and stays true while the record lives. `beat` numbers the advertisement among every one the
+    registry has recorded, so a record with a higher number was received later (see
+    :attr:`SiteRegistry.beats`).
     """
 
     identity: str
@@ -172,6 +174,7 @@ class SiteRecord:
     init_held: bool
     instance: Optional[str] = None
     retiring: bool = False
+    beat: int = 0
 
 
 class SiteRegistry:
@@ -181,7 +184,9 @@ class SiteRegistry:
     Each :meth:`record` overwrites that identity's previous record in place. A new identity is
     stamped with the next registration number and a new site name with the next rank; a site keeps
     its rank after its identities leave, so a site that returns keeps its place in the order. An
-    identity that has said it is retiring stays so recorded until it is dropped.
+    identity that has said it is retiring stays so recorded until it is dropped. Every advertisement
+    recorded is numbered in turn (its `beat`), so a reader can tell the ones received after a moment
+    from those before it by the count of :attr:`beats` at that moment.
     """
 
     def __init__(self: SiteRegistry) -> None:
@@ -190,6 +195,7 @@ class SiteRegistry:
         self._records: Dict[str, SiteRecord] = {}
         self._ranks: Dict[str, int] = {}
         self._registered = count()
+        self._beats = 0
 
     def record(self: SiteRegistry, identity: str, *, site: str, zone: str, bounds: Bounds,
                clients: int, host: str, instance: Optional[str] = None, retiring: bool = False) -> SiteRecord:
@@ -204,11 +210,19 @@ class SiteRegistry:
                 held = previous.init_held
                 registered = previous.registered
                 retiring = retiring or previous.retiring
+            self._beats += 1
             record = SiteRecord(identity=identity, site=site, zone=zone, bounds=bounds, clients=clients,
                                 host=host, registered=registered, rank=rank,
-                                init_held=held and clients < bounds.init, instance=instance, retiring=retiring)
+                                init_held=held and clients < bounds.init, instance=instance, retiring=retiring,
+                                beat=self._beats)
             self._records[identity] = record
             return record
+
+    @property
+    def beats(self: SiteRegistry) -> int:
+        """The number of advertisements recorded so far: every one recorded later has a higher `beat`."""
+        with self._lock:
+            return self._beats
 
     def drop(self: SiteRegistry, identity: str) -> Optional[SiteRecord]:
         """Forget `identity` (evicted or finished); return its last record, if any."""
