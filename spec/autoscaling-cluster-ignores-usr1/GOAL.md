@@ -94,7 +94,7 @@ with relay sites.
   task threads (each capped by its walltime, `-W`, when one is set), plus the
   start-up of a client launched before the signal and not yet registered (including its
   `--delay-start`), plus one eviction period (`server.evict`) for a client or relay that stops
-  beating, plus one `relay.heartrate` period for an idle relay to learn it is retired (C1), plus
+  beating, plus one `relay.upstream.heartrate` period for an idle relay to learn it is retired (C1), plus
   the R3 allowance. The user docs SHALL state this bound.
 - **R8** — Tests SHALL send SIGUSR1 to an autoscaling cluster with a client connected and with none
   connected, and to an autoscaling server with a relay connected, and assert the exit status, that
@@ -135,7 +135,7 @@ in its own phase, so a different answer changes that phase, not the rest.
   per period, so it hears the shutdown; needs a 2.9.1 relay, widens the appetite. **(c)** drop R6's
   idle case: an idle relay holds the server until SIGTERM, which fails the downstream requirement.
   **Ruling: (a).** It works with 2.9.0 relays, which 2.9.1 must serve; the log wording is cosmetic,
-  and R7 names one `relay.heartrate` period for it.
+  and R7 names one `relay.upstream.heartrate` period for it.
 - **C2 — Ruled (foreman, 2026-11-29): where the no-client exit (R4) lives.** Today the server's heart monitor
   waits for a first client before it can end. **(a)** the autoscaling cluster and server wrappers
   stop their server once the signal has been seen, nothing is connected and no launched client is
@@ -176,6 +176,13 @@ in its own phase, so a different answer changes that phase, not the rest.
   autoscaling server sees SIGUSR1 or SIGUSR2, it calls the scheduler's existing `wake()` so the signal
   is read at once. `server.py` is not changed for this. The same delay on non-autoscaling clusters is
   pre-existing and stays out of scope (`issues/sigusr1-drain-open-stdin.md`).
+- **Q:** A relay that launched a site client just before the signal reports it only on its next
+  heartbeat, so the drain can retire it as idle and the relay then kills that client. Fix or defer?
+  — **A:** Fix, in a fifth build and review cycle (maintainer, 2026-11-30, at review cycle 4, F1):
+  while the server drains, a relay is retired as idle only on a heartbeat received after the signal
+  that still reports no site client. This costs at most one `relay.upstream.heartrate` period, which
+  R7 already allows. The key's name in R7 and C1 is corrected from the shorthand `relay.heartrate`
+  (review cycle 4, F2).
 
 ## Related materials
 
