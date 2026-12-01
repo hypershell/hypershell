@@ -40,12 +40,21 @@ This formula essentially does the same thing but managed by ``brew`` instead.
     .. code-block:: shell
 
         brew tap hypershell/tap
+        brew trust hypershell/tap
         brew install hypershell
 
 
-The `macOS` Homebrew installation method automatically includes the package extras needed
-for using PostgreSQL as a backend but does not include the UUIDv7 extra. When installing
-the package directly from the package index, the following optional `extras` are available:
+Homebrew 7 and later refuse to install a formula from a third-party tap until that tap is
+trusted, which is what ``brew trust`` does. The command exists only in Homebrew 7 and later,
+so skip that line on an earlier version.
+
+The Homebrew formula includes PostgreSQL support (the ``postgres-system`` extra, built against
+Homebrew's ``libpq``) and the ``uuid7``, ``cron`` and ``zstd`` extras. The previous stable series
+and the pre-release series are available as ``hypershell@2.8`` and ``hypershell@2.10``. These
+are keg-only, so they do not replace the default ``hs`` on your `PATH`.
+
+When installing the package directly from the package index, the following optional `extras`
+are available:
 
 * ``postgres``: PostgreSQL support via `psycopg (v3) <https://www.psycopg.org>`_, using
   self-contained binary wheels (no compiler or system libraries needed). See

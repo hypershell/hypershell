@@ -33,6 +33,7 @@ recommendations, including package `extras` for PostgreSQL, UUIDv7, etc.
     .. code-block:: shell
 
         brew tap hypershell/tap
+        brew trust hypershell/tap
         brew install hypershell
 
 
