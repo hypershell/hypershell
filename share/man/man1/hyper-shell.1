@@ -28,7 +28,7 @@ level margin: \\n[rst2man-indent\\n[rst2man-indent-level]]
 .\" new: \\n[rst2man-indent\\n[rst2man-indent-level]]
 .in \\n[rst2man-indent\\n[rst2man-indent-level]]u
 ..
-.TH "HYPER-SHELL" "1" "Nov 27, 2026" "2.9.0" "hypershell"
+.TH "HYPER-SHELL" "1" "Dec 01, 2026" "2.9.1" "hypershell"
 .SH NAME
 hyper-shell \- Process shell commands over a distributed, asynchronous queue
 .SH SYNOPSIS
@@ -4249,6 +4249,34 @@ Sending the \fBSIGUSR1\fP signal will trigger the schedulers to halt and begin
 shutdown procedures. On the client side, this means that all current tasks
 (and any in the local queue) will be allowed to complete, but the system will
 drain and shutdown at the completion of these tasks.
+.sp
+An autoscaling cluster (\fBhs cluster \-\-autoscaling\fP) launches no further
+client once it receives the signal, and a server autoscaling with relay
+sites (\fBhs server \-\-autoscaling\fP) publishes no new client targets to its
+relays. The clients and relays connected finish the tasks they hold and
+those already staged for them, and disconnect; a relay that reports no
+site client on a heartbeat after the signal is told it is retired, and ends
+as a retired relay does. A client the cluster launched before the signal
+and still starting is waited for: it connects, is told to shut down, and
+exits. The cluster waits a few seconds
+for the client processes it launched to exit, and the process exits with
+status 0, also when no client or relay ever connected.
+.sp
+The time this takes is bounded by the work handed out before the signal:
+the longest remaining work of any one client, which is the sum of the
+remaining runs of the tasks it holds and has staged, run on its task
+threads (each capped by its walltime, \fB\-W\fP, when one is set), plus the
+start\-up of a client launched before the signal and not yet connected
+(including its \fB\-\-delay\-start\fP), plus one eviction period
+(\fBserver.evict\fP) for a client or relay that stops beating, plus two relay
+heartbeat periods (\fBrelay.upstream.heartrate\fP) for an idle relay, one to
+report that it holds no site client and one to learn it is retired, plus a
+few seconds to exit. A caller that needs a hard limit sends \fBSIGUSR1\fP,
+waits its own grace period, and then sends \fBSIGTERM\fP\&.
+.sp
+Changed in version 2.9.1: An autoscaling cluster or server exits once its clients and relays have
+drained.
+
 .TP
 .B \fBSIGUSR2\fP
 Sending the \fBSIGUSR2\fP signal implies the same, but on the client side will
