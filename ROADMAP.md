@@ -730,6 +730,17 @@ honest `AGENTS.md`, would fix it.
 *Target: 2.9.x · Horizon: near-term, small · Depends on: — · Refs: `AGENTS.md` § Commands*
 **Seed:** [`issues/pytest-xdist-collection-ids.md`](issues/pytest-xdist-collection-ids.md) · *status: unshaped*
 
+## Tests fail, rather than skip, from the sdist or without an optional extra
+
+Run from the PyPI sdist, as a packager does, tests that read files the sdist leaves out (`AGENTS.md`,
+`.agents/`, `spec/` judges) fail, as do two tests that need `croniter` and one that assumes UUIDv7
+ordering without its extra. Each should skip with a reason, so a failure always means a defect;
+CI keeps running them in full.
+
+*Target: 2.10.0 · Horizon: near-term, small · Depends on: — · Refs: the Homebrew tap assessment
+(2026-11-30); `pyproject.toml` sdist include*
+**Seed:** [`issues/tests-without-repo-files-or-extras.md`](issues/tests-without-repo-files-or-extras.md) · *status: unshaped*
+
 # Part III — Turso follow-ons
 
 What the Turso provider's vacuum work left open. Turso's multi-process mode is experimental, and the
@@ -968,6 +979,17 @@ registers, as HyperShell's own client has since #123.
 **Seed:** [`issues/retire-forked-manager.md`](issues/retire-forked-manager.md) · *status: unshaped*
 
 ---
+
+## A release builds and publishes its Homebrew formula and bottles in GitHub Actions
+
+The tap is updated by hand on one Mac, and its bottles serve macOS 27 on Apple silicon only. A
+workflow triggered by a release would bump that series' formula and build bottles for more than one
+macOS release, Intel if cheap, and Linux, with the maintainer's approval kept as a gate. A goal, not
+yet a build (maintainer, 2026-12-01).
+
+*Target: unscheduled · Horizon: after the 2.10 cycles · Depends on: — · Refs:
+`hypershell/homebrew-tap` README; `hs-release` Step 10a; `.github/workflows/publish.yml`*
+**Seed:** [`issues/homebrew-release-actions.md`](issues/homebrew-release-actions.md) · *status: unshaped*
 
 # Settled questions
 
