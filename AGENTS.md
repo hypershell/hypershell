@@ -651,8 +651,10 @@ preload > defaults**. `hs config set` writes to disk but **does not mutate the l
   retry mark in `Task.next` (conditional on the row still awaiting retry, and committed in one
   transaction with its retry row: a row cancelled, deleted or marked meanwhile is skipped with no
   retry row, one not marked at the bound stays retryable with no retry row for a later round),
-  `Task.cancel_all` (per-row UPDATE by id; returns the ids cancelled, leaving out a row not
-  cancelled at the bound) and `Task.apply_results` (re-run behind the classifying SELECT,
+  `Task.cancel_all` (per-row UPDATE by id, conditional on `completion_time IS NULL`: a row
+  completed, failed or already cancelled, before or during the call, is skipped and left out of the
+  ids returned; returns the ids cancelled, leaving out a row not cancelled at the bound) and
+  `Task.apply_results` (re-run behind the classifying SELECT,
   `ResultOutcome.DEFERRED` at the bound, held by the Receiver) are the pattern, and so is every
   `hs update` write: `Task.update` (the legacy form, by id), `Task.update_selected`/
   `Task.delete_selected` (`--limit`: by id under the user's filter, a row no longer matching
@@ -664,9 +666,10 @@ preload > defaults**. `hs config set` writes to disk but **does not mutate the l
   rolled back and `Task.Contended` raised (logged, exit 5). The conditional
   writes (`revert_staged`, the eviction revert, the dispatch stamp, the retry mark) skip a row gone
   or no longer qualifying and never raise on it; `Task.confirm_all` (strict, the default),
-  `Task.revert_all`, `Task.cancel_all` and `Task.update` still raise `StaleDataError` on a gone row,
-  by design. Never use `bulk_update_mappings` or an ORM flush for such a write: they assert the total
-  and raise `StaleDataError`.
+  `Task.cancel_all` (conditional on `completion_time IS NULL`, still strict), `Task.revert_all` and
+  `Task.update` still raise `StaleDataError` on a gone row, by design. Never use
+  `bulk_update_mappings` or an ORM flush for such a write: they assert the total and raise
+  `StaleDataError`.
 
 ## Testing
 

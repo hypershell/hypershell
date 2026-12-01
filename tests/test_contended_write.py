@@ -635,6 +635,27 @@ def test_contended_cancel_lands(contended_db) -> None:
     assert data['client_host'] == 'holder'
 
 
+def test_contended_cancel_keeps_a_result(contended_db, caplog: pytest.LogCaptureFixture) -> None:
+    """A cancel that waited on the result of its row keeps the result and does not return the id."""
+    caplog.set_level(logging.DEBUG, logger='hypershell')
+    task_id = dispatched_and_confirmed()
+    scheduled = row(contended_db, task_id)['schedule_time']
+    completed = datetime.now().astimezone()
+
+    outcome = contend(contended_db, RESULT_SQL,
+                      {'completed': completed, 'client_id': CLIENT[0], 'client_host': CLIENT[1], 'id': task_id},
+                      lambda: Task.cancel_all([task_id]))
+
+    assert outcome.error is None, repr(outcome.error)
+    assert outcome.value == []
+    data = row(contended_db, task_id)
+    assert (data['schedule_time'], data['completion_time'], data['exit_status']) == (scheduled, completed, 0)
+    assert (data['client_id'], data['client_host']) == CLIENT
+    assert [record.getMessage() for record in caplog.records
+            if f'Ignored cancel for task ({task_id}) - task already complete' in record.getMessage()]
+    assert warnings_with(caplog, 'cancel') == []
+
+
 needs_hs283 = mark.skipif('hs283' not in TEMPLATES,
                           reason='set HS_TEST_POSTGRES_TEMPLATES to include hs283 (a 2.8.3 database template)')
 

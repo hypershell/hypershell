@@ -27,7 +27,8 @@ from hypershell.core.tls import TLSConfig
 from hypershell.core.config import default, config, blame, ConfigurationError
 from hypershell.core.config_schema import parse_setting, SettingError
 from hypershell.core.exceptions import SettingRefused
-from hypershell.core.thread import Thread, join_waking
+from hypershell.core.thread import Thread, join_waking, WAKE_INTERVAL
+from hypershell.core.signal import check_signal, SIGUSR1, SIGUSR2, SIGNAL_MAP
 from hypershell.core.logging import Logger, INSTANCE
 from hypershell.core.template import DEFAULT_TEMPLATE
 from hypershell.data.model import Task, Client
@@ -38,7 +39,8 @@ from hypershell.server import (ServerThread, DEFAULT_PORT, DEFAULT_BUNDLESIZE, D
 from hypershell.cluster.launch import ClientLaunch, LaunchActuator, advertised_host, client_launch, redact_secrets
 from hypershell.cluster.demand import (AutoScalerPolicy, ZoneRef, ZoneLoad, ScalingKnobs,
                                        read_zone_loads, fleet_demand)
-from hypershell.cluster.watch import ClusterLaunchError, exit_text, watch_launched, database_locked
+from hypershell.cluster.watch import (ClusterLaunchError, exit_text, watch_launched, database_locked,
+                                      wait_exits, LAUNCHED_EXIT_WAIT)
 
 # Public interface
 __all__ = ['run_cluster', 'RemoteCluster', 'AutoScalingCluster',
@@ -440,6 +442,10 @@ class AutoScaler(StateMachine):
     warning and made again one period later; the launched clients that exited meanwhile are kept in
     `unchecked` and counted, in launch order, at the next check that reads. Any other error from a
     read ends the machine as before.
+
+    Once the process has received SIGUSR1 or SIGUSR2, nothing more is launched: every state that can
+    lead to a launch reads the signal first, so the machine ends at the next one it enters, with
+    `signalled` set. The signal is never reset.
     """
 
     policy: AutoScalerPolicy
@@ -464,6 +470,7 @@ class AutoScaler(StateMachine):
     failures: List[Tuple[int, str, int]]
     unchecked: List[Tuple[Popen, ZoneRef]]  # Exited launched clients not yet counted, in launch order
     exhausted: bool = False
+    signalled: bool = False
 
     phase: AutoScalerPhase = AutoScalerPhase.INIT
     state: AutoScalerState = AutoScalerState.START
@@ -557,8 +564,17 @@ class AutoScaler(StateMachine):
         self.actuator.describe()
         return AutoScalerState.INIT
 
+    def stop_signalled(self: AutoScaler) -> bool:
+        """True once SIGUSR1 or SIGUSR2 has been received; the first time, `signalled` is set and logged."""
+        if not self.signalled and check_signal() in (SIGUSR1, SIGUSR2):
+            self.signalled = True
+            log.info(f'Autoscale stop ({SIGNAL_MAP[check_signal()]}: launching no more clients)')
+        return self.signalled
+
     def init(self: AutoScaler) -> AutoScalerState:
         """Launch initial clients."""
+        if self.stop_signalled():
+            return AutoScalerState.FINAL
         launched = self.launched()
         desired = fleet_demand({}, launched, self.knobs, own=self.own_zone, initial=True)
         if any(count > launched.get(zone.id, 0) for zone, count in desired.items()):
@@ -569,6 +585,8 @@ class AutoScaler(StateMachine):
 
     def wait(self: AutoScaler) -> AutoScalerState:
         """Wait for specified period of time."""
+        if self.stop_signalled():
+            return AutoScalerState.FINAL
         if self.phase is AutoScalerPhase.STEADY:
             waited = datetime.now() - self.last_check
             if waited > self.wait_check:
@@ -582,6 +600,8 @@ class AutoScaler(StateMachine):
 
     def check(self: AutoScaler) -> AutoScalerState:
         """Check if we need to scale up (end once too many launched clients in a row have failed)."""
+        if self.stop_signalled():
+            return AutoScalerState.FINAL
         self.unchecked += self.clean()
         self.last_check = datetime.now()
         try:
@@ -683,6 +703,8 @@ class AutoScaler(StateMachine):
 
     def scale(self: AutoScaler) -> AutoScalerState:
         """Launch the clients each zone needs, or one client of the own zone when none is pending."""
+        if self.stop_signalled():
+            return AutoScalerState.FINAL
         if self.pending:
             self.actuator.apply(self.pending)
             self.pending = {}
@@ -1049,6 +1071,7 @@ class AutoScalingCluster(Thread):
                                            own_zone=own, launch_for=launch_for, attempts=max_retries + 1,
                                            eager=eager, registered=registered, scheduler_group=scheduler_group,
                                            failed_launches=failed_launches, registrations=client_registrations)
+        self.server.heartmonitor.machine.hold = self.holds_server
         super().__init__(name='hypershell-cluster')
 
     def run_with_exceptions(self: AutoScalingCluster) -> None:
@@ -1056,10 +1079,25 @@ class AutoScalingCluster(Thread):
 
         That stop does not wait on input still being read: no client is left to run it, and a producer
         that stays open would hold the stop forever. Tasks already committed are kept.
+
+        The autoscaler and the server are joined together, in bounded steps, so whichever ends first
+        is seen: a server that has ended halts the autoscaler, and an autoscaler that has ended on
+        SIGUSR1 or SIGUSR2 leaves the server to drain its clients and end. A server no client ever
+        connected to would wait for its first one, so once the signal is seen and no client this
+        cluster launched is still running, it is stopped outright: nothing was ever staged, so nothing
+        is lost. A server whose clients have all left is held up while a client this cluster launched
+        may still be starting (see `holds_server`). While the server drains, its scheduler is woken
+        (see `wake_scheduler`), so it reads the signal without waiting out its poll interval. After a
+        drain, the clients this cluster launched are waited on, up to `LAUNCHED_EXIT_WAIT` seconds in
+        all, and never terminated: one still running then is warned about by pid and left.
         """
         self.server.start()
         self.server.wait_scheduling()  # NOTE: clients never idle while a task file is read
         self.autoscaler.start()
+        while self.autoscaler.is_alive() and self.server.is_alive():
+            self.autoscaler.join(timeout=WAKE_INTERVAL)
+        if self.autoscaler.is_alive():
+            self.autoscaler.stop(wait=True)
         self.autoscaler.join()
         if self.autoscaler.machine.exhausted:
             self.server.stop(wait=True, leave_input=True)
@@ -1068,7 +1106,84 @@ class AutoScalingCluster(Thread):
             host, port = self.advertised
             raise ClusterLaunchError(f'{len(failures)} launched clients in a row exited non-zero with no client '
                                      f'registered ({exits}); clients were told to dial {host}:{port}')
+        while self.server.is_alive():
+            if self.never_connected():
+                log.debug('No client ever connected - stopping server')
+                self.server.stop(wait=True, leave_input=True)
+            self.wake_scheduler()
+            self.server.join(timeout=WAKE_INTERVAL)
         self.server.join()
+        if self.autoscaler.machine.stop_signalled():
+            self.wait_launched()
+
+    def wake_scheduler(self: AutoScalingCluster) -> None:
+        """
+        Once the autoscaler has stopped on SIGUSR1 or SIGUSR2, wake the server's scheduler until it has ended.
+
+        An idle scheduler reads the signal only between back-offs of up to the server's poll interval,
+        and the server tells its clients to shut down only once it has read it. A wake ends a back-off
+        at once, but one that lands between the scheduler's read of the signal and its read of new
+        demand is missed, so the wake is repeated on each pass of the join loop while the scheduler runs.
+        """
+        scheduler = self.server.scheduler
+        if (scheduler is not None and scheduler.is_alive()
+                and not self.autoscaler.is_alive() and self.autoscaler.machine.stop_signalled()):
+            scheduler.machine.wake()
+
+    def never_connected(self: AutoScalingCluster) -> bool:
+        """True once signalled, with the autoscaler ended, no launched client running, and no client ever connected.
+
+        A launched client still running may yet register: it is told to shut down, and the server
+        then ends by itself. Exits are recorded here as the autoscaler records them.
+        """
+        machine = self.autoscaler.machine
+        if self.autoscaler.is_alive() or not machine.stop_signalled():
+            return False
+        machine.clean()
+        return not machine.clients and self.server.heartmonitor.machine.startup_phase
+
+    def holds_server(self: AutoScalingCluster) -> bool:
+        """
+        True after SIGUSR1 or SIGUSR2 while a client this cluster launched is still running and may not have registered.
+
+        The server's heart monitor reads this before it ends with no client left, so a client still
+        starting at the signal finds the server, is told to shut down, and exits 0. A launched process
+        cannot be matched to its registration, so launches are counted: the server is held while its
+        registrations are fewer than the launches less those that exited non-zero. A launch that never
+        started exits non-zero and stops counting; a client that drained exits 0 and still counts, so
+        once every launch that may register has, a process still running (one that outlives its
+        client) no longer holds the server. Read on the heart monitor's thread; a database found
+        locked holds the server until the next read.
+        """
+        if check_signal() not in (SIGUSR1, SIGUSR2):
+            return False
+        actuator = self.autoscaler.machine.actuator
+        failed = actuator.failed  # NOTE: read before the processes, so one cleaned meanwhile is never counted twice
+        running = False
+        for proc in list(actuator.clients):
+            status = proc.poll()
+            if status is None:
+                running = True
+            elif status != 0:
+                failed += 1
+        if not running:
+            return False
+        try:
+            ever, _ = client_registrations()
+        except Exception as error:
+            if not database_locked(error):
+                raise
+            return True
+        return ever < actuator.started - failed
+
+    def wait_launched(self: AutoScalingCluster) -> None:
+        """Wait for the launched clients still running to exit, recording each exit; warn for any left running."""
+        actuator = self.autoscaler.machine.actuator
+        running = wait_exits(actuator.clients, timeout=LAUNCHED_EXIT_WAIT)
+        actuator.clean()
+        for proc in running:
+            log.warning(f'Autoscale client ({proc.pid}, zone: {actuator.zone_of(proc).name}) still running '
+                        f'after {LAUNCHED_EXIT_WAIT:g} seconds - left running')
 
     def stop(self: AutoScalingCluster, wait: bool = False, timeout: int = None) -> None:
         """Stop child threads before main thread (a server that has already ended is not stopped again)."""

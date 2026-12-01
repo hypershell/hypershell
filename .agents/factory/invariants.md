@@ -47,8 +47,11 @@ subsystems.
   mere existence), the eviction revert `Task.revert_orphaned` (only while still in flight with the
   evicted client), the dispatch stamp in `Task.next` (only while `schedule_time IS NULL`), the
   retry mark in `Task.next` (only while the row still awaits retry, committed with its retry row;
-  at the bound the row stays retryable with no retry row), `Task.cancel_all` (by id; returns the ids
-  cancelled), `Task.apply_results` (`ResultOutcome.DEFERRED`), and every `hs update` write:
+  at the bound the row stays retryable with no retry row), `Task.cancel_all` (by id, conditional on
+  `completion_time IS NULL`: a row completed, failed or already cancelled, before or during the
+  call, is skipped and left out of the ids returned; returns the ids cancelled, leaving out a row
+  not cancelled at the bound), `Task.apply_results` (`ResultOutcome.DEFERRED`), and every
+  `hs update` write:
   `Task.update` (legacy, by id), `Task.update_selected`/`delete_selected` (`--limit`, by id under the
   user's filter, a row no longer matching skipped), `Task.update_matching`/`delete_matching` (no
   `--limit`: one set-based statement, each row's first attempt; on PostgreSQL the UPDATE returns
@@ -59,8 +62,9 @@ subsystems.
   SQLite), all-or-nothing at the bound (rollback, `Task.Contended`, exit 5). The
   conditional writes
   (`revert_staged`, the eviction revert, the dispatch stamp, the retry mark) skip a row gone or no
-  longer qualifying, never raise on it; `confirm_all` (strict, the default), `revert_all`,
-  `cancel_all` and `Task.update` still raise `StaleDataError` on a gone row, by design. Never
+  longer qualifying, never raise on it; `confirm_all` (strict, the default), `cancel_all`
+  (conditional on `completion_time IS NULL`, still strict), `revert_all` and `Task.update` still
+  raise `StaleDataError` on a gone row, by design. Never
   `bulk_update_mappings` or an ORM flush for such a write.
 
 ## 2. `exit_status` overloading
