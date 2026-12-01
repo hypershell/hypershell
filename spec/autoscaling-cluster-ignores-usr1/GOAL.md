@@ -189,6 +189,12 @@ in its own phase, so a different answer changes that phase, not the rest.
   Amend (maintainer, 2026-12-01, after the fifth build): R7 and C1 name two
   `relay.upstream.heartrate` periods for an idle relay to learn it is retired (about 20 s at the
   default). The rule is not narrowed, and the user docs state two periods.
+- **Q:** A relay that has not yet read a version raising its target, published just before the
+  signal, reports no site client on its first beat after the signal, then reads that version and
+  launches; the drain retires it and the relay SIGTERMs that client while it starts. Fix or accept?
+  — **A:** Accept as a known gap (maintainer, 2026-12-01, at review cycle 5, F1): the killed client
+  holds no task and R7's bound holds. Closing it, and its sibling on a relay that has site clients,
+  needs the relay to learn the server is draining (C1(b)), seeded for 2.10.
 
 ## Related materials
 

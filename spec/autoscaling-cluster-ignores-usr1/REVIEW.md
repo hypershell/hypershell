@@ -316,3 +316,8 @@ Unmapped changes: none. Invariants §5, §8, §10, §11, §12: clean.
 
 - Not triggered by file (`topology.py` is outside the core list), but the loop has run its fifth and
   last authorized cycle: the next step is the maintainer's.
+
+### Maintainer disposition (2026-12-01)
+
+F1 accepted as a known gap and recorded in GOAL.md's Clarifications; relay-side drain awareness is
+seeded for 2.10. No code change after 797a27ea: verdict approved at that commit.
