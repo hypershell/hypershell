@@ -266,8 +266,10 @@ what it discards:
 
 ### Step 10a — Homebrew (after the version is on PyPI)
 The tap's `README.md` (*Release procedure*) is the procedure; the tap's repo card in the KB adds what
-has bitten. Work in the local clone of `hypershell/homebrew-tap`, run `brew` with the sandbox off,
-and set `HOMEBREW_NO_AUTO_UPDATE=1`.
+has bitten. Edit and commit in your own clone of `hypershell/homebrew-tap`, never in the copy
+Homebrew keeps under `$(brew --repository)/Library/Taps` (`brew update` stashes and resets it); build
+and bottle from a scratch tap cloned from your clone, as the README says. Run `brew` with the sandbox
+off, and set `HOMEBREW_NO_AUTO_UPDATE=1`.
 1. **Pick the formula for the series:** a `2.10.0aN` pre-release bumps `hypershell@2.10`; a 2.9.x
    patch bumps `hypershell`; a patch to an older series bumps its versioned formula
    (`hypershell@2.8`). A full release promotes a series: follow the README's *Formulae* section
@@ -280,8 +282,8 @@ and set `HOMEBREW_NO_AUTO_UPDATE=1`.
    on an explicit OK. Upload before pushing, so no formula points at a missing bottle.
 4. **PAUSE: the tap push.** Show the formula diff and the signed commit (`FORMULA X.Y.Z`) and ask;
    push to the tap's `main` only on an explicit OK.
-5. **Verify:** with the tap trusted, `brew install hypershell/tap/FORMULA` pours the bottle and
-   `brew test` passes.
+5. **Verify:** remove the scratch tap, `brew update` so Homebrew's copy takes the push, then
+   `brew install hypershell/tap/FORMULA` pours the bottle and `brew test` passes.
 A red build, test or audit is a STOP for the tap only: the PyPI release stands, and Step 11 reports
 the tap as not updated.
 
